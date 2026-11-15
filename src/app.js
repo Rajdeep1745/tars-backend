@@ -2,6 +2,9 @@ const express = require("express");
 const { authRouter } = require("./modules/auth/auth.routes");
 const { dashboardRouter } = require("./modules/dashboard/dashboard.routes");
 const { administrationRouter } = require("./modules/administration/administration.routes");
+const { ownerRouter } = require("./modules/owner/owner.routes");
+const ownerService = require("./modules/owner/owner.service");
+const { managerRouter } = require("./modules/manager/manager.routes");
 const { failure } = require("./shared/http");
 
 const app = express();
@@ -10,7 +13,7 @@ app.use(express.json());
 app.use((request, response, next) => {
   response.setHeader("Access-Control-Allow-Origin", process.env.WEB_ORIGIN || "http://localhost:3000");
   response.setHeader("Access-Control-Allow-Credentials", "true");
-  response.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  response.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Payment-Signature");
   if (request.method === "OPTIONS") return response.sendStatus(204);
   next();
 });
@@ -28,6 +31,17 @@ app.get("/api/v1/health", (_request, response) => {
 app.use("/api/v1/auth", authRouter);
 app.use("/api/v1/dashboard", dashboardRouter);
 app.use("/api/v1/admin", administrationRouter);
+app.use("/api/v1", ownerRouter);
+app.use("/api/v1", managerRouter);
+app.post("/api/v1/webhooks/payments", (request, response) => {
+  if (!process.env.PAYMENT_SIMULATOR_SECRET || request.get("x-payment-signature") !== process.env.PAYMENT_SIMULATOR_SECRET)
+    return failure(response, 401, "INVALID_WEBHOOK_SIGNATURE", "Payment callback could not be verified.");
+  const { eventId, paymentId, status } = request.body ?? {};
+  if (typeof eventId !== "string" || typeof paymentId !== "string" || !["successful", "failed", "pending", "awaiting_confirmation"].includes(status))
+    return failure(response, 400, "VALIDATION_ERROR", "Payment callback payload is invalid.");
+  const result = ownerService.applyPaymentCallback({ eventId, paymentId, status });
+  return result.error ? failure(response, 404, result.error, "Payment record was not found.") : response.json({ data: result });
+});
 app.use((request, response) => failure(response, 404, "NOT_FOUND", `No route matches ${request.method} ${request.path}.`));
 
 module.exports = { app };

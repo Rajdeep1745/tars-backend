@@ -4,10 +4,18 @@ const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const OTP_TTL_MS = 5 * 60 * 1000;
 const MAX_OTP_ATTEMPTS = 5;
 
+function hashPassword(password, salt = crypto.randomBytes(16).toString("hex")) {
+  return `${salt}:${crypto.scryptSync(String(password), salt, 64).toString("hex")}`;
+}
+function passwordMatchesHash(password, storedHash) {
+  const [salt, hash] = String(storedHash || "").split(":");
+  if (!salt || !hash) return false;
+  return safeEqual(crypto.scryptSync(String(password), salt, 64).toString("hex"), hash);
+}
 const staffUsers = [
-  { id: "usr-admin-001", name: "Ananya Rao", email: "admin@tars.local", role: "system_admin", area: "All configured areas" },
-  { id: "usr-manager-001", name: "Vikram Menon", email: "manager@tars.local", role: "area_manager", area: "Bengaluru Central" },
-  { id: "usr-officer-001", name: "Inspector Arjun Shah", email: "officer@tars.local", role: "police_officer", area: "Bengaluru Central" },
+  { id: "usr-admin-001", name: "Ananya Rao", email: "admin@tars.local", role: "system_admin", area: "All configured areas", isActive: true, passwordHash: hashPassword("Tars@2026") },
+  { id: "usr-manager-001", name: "Vikram Menon", email: "manager@tars.local", role: "area_manager", area: "Bengaluru Central", isActive: true, passwordHash: hashPassword("Tars@2026") },
+  { id: "usr-officer-001", name: "Inspector Arjun Shah", email: "officer@tars.local", role: "police_officer", area: "Bengaluru Central", isActive: true, passwordHash: hashPassword("Tars@2026") },
 ];
 
 const owner = {
@@ -21,7 +29,6 @@ const owner = {
   ],
 };
 
-const passwordHash = crypto.scryptSync("Tars@2026", "tars-demo-password", 64).toString("hex");
 const otpChallenges = new Map();
 
 function hashOtp(value) { return crypto.createHash("sha256").update(value).digest("hex"); }
@@ -31,8 +38,14 @@ function safeEqual(left, right) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 function passwordMatches(password) {
-  const candidate = crypto.scryptSync(String(password), "tars-demo-password", 64).toString("hex");
-  return safeEqual(candidate, passwordHash);
+  return passwordMatchesHash(password, staffUsers[0].passwordHash);
+}
+function findStaffUser(email) { return staffUsers.find((item) => item.email.toLowerCase() === String(email).toLowerCase()); }
+function verifyStaffCredentials(email, password, requiredRole) {
+  const user = findStaffUser(email);
+  if (!user || user.isActive === false || (requiredRole && user.role !== requiredRole) || !passwordMatchesHash(password, user.passwordHash)) return null;
+  if (user.role === "area_manager" && (!user.area || user.area === "Unassigned")) return null;
+  return user;
 }
 function createToken(session) {
   const payload = Buffer.from(JSON.stringify(session)).toString("base64url");
@@ -57,7 +70,7 @@ function publicSession(session) {
   return { ...identity, expiresAt: new Date(expiresAt).toISOString() };
 }
 function startOwnerChallenge(input) {
-  const matches = input.mobile === owner.mobile && normalise(input.licenceNumber) === normalise(owner.licence);
+  const matches = input.mobile === owner.mobile && normalise(input.licenceNumber) === normalise(owner.licence) && owner.vehicles.some((vehicle) => normalise(vehicle.registration) === normalise(input.vehicleRegistration));
   if (!matches) return null;
   const challengeId = crypto.randomUUID();
   const code = "482913";
@@ -75,4 +88,4 @@ function verifyOwnerChallenge(challengeId, otp) {
   return { owner };
 }
 
-module.exports = { staffUsers, owner, passwordMatches, makeSession, verifyToken, publicSession, startOwnerChallenge, verifyOwnerChallenge };
+module.exports = { staffUsers, owner, hashPassword, passwordMatches, passwordMatchesHash, findStaffUser, verifyStaffCredentials, makeSession, verifyToken, publicSession, startOwnerChallenge, verifyOwnerChallenge };

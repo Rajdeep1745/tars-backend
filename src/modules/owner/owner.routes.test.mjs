@@ -1,0 +1,33 @@
+import { describe, expect, it } from "vitest";
+import appModule from "../../app.js";
+import authService from "../auth/auth.service.js";
+
+const { app } = appModule;
+const { makeSession } = authService;
+function request(url, cookie) {
+  return new Promise((resolve, reject) => {
+    const response = {
+      statusCode: 200,
+      setHeader() {}, getHeader() {}, removeHeader() {},
+      status(code) { this.statusCode = code; return this; },
+      json(body) { resolve({ status: this.statusCode, body }); return this; },
+      end() { resolve({ status: this.statusCode }); },
+    };
+    app.handle({ method: "GET", url, originalUrl: url, headers: cookie ? { cookie } : {} }, response, reject);
+  });
+}
+
+describe("owner protected routes", () => {
+  it("rejects anonymous owner data access", async () => {
+    const response = await request("/api/v1/challans");
+    expect(response.status).toBe(401);
+    expect(response.body.error.code).toBe("AUTHENTICATION_REQUIRED");
+  });
+
+  it("does not expose records for another owner session", async () => {
+    const token = makeSession({ userId: "other-owner", name: "Other", role: "vehicle_owner", kind: "owner" });
+    const response = await request("/api/v1/challans/chal-001", `tars_session=${token}`);
+    expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe("CHALLAN_NOT_FOUND");
+  });
+});

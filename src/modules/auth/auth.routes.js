@@ -1,7 +1,7 @@
 const express = require("express");
 const { z } = require("zod");
 const { success, failure } = require("../../shared/http");
-const { staffUsers, owner, passwordMatches, makeSession, publicSession, startOwnerChallenge, verifyOwnerChallenge } = require("./auth.service");
+const { owner, verifyStaffCredentials, makeSession, publicSession, startOwnerChallenge, verifyOwnerChallenge } = require("./auth.service");
 const { authenticate } = require("./auth.middleware");
 
 const router = express.Router();
@@ -10,15 +10,15 @@ function parse(schema, body, response) { const result = schema.safeParse(body); 
 
 router.post("/staff/login", (request, response) => {
   const body = parse(z.object({ email: z.string().email(), password: z.string().min(8) }), request.body, response); if (!body) return;
-  const user = staffUsers.find((item) => item.email.toLowerCase() === body.email.toLowerCase());
-  if (!user || !passwordMatches(body.password)) return failure(response, 401, "INVALID_CREDENTIALS", "The email or password is incorrect.");
+  const user = verifyStaffCredentials(body.email, body.password);
+  if (!user) return failure(response, 401, "INVALID_CREDENTIALS", "The email or password is incorrect.");
   const token = makeSession({ userId: user.id, name: user.name, role: user.role, area: user.area, kind: "staff" });
   response.cookie("tars_session", token, cookieOptions);
   return success(response, { user: { id: user.id, name: user.name, email: user.email, role: user.role, area: user.area }, redirectTo: user.role === "system_admin" ? "/admin" : user.role === "area_manager" ? "/manager" : "/officer" });
 });
 
 router.post("/owner/start", (request, response) => {
-  const body = parse(z.object({ mobile: z.string().regex(/^\d{10}$/), licenceNumber: z.string().min(5) }), request.body, response); if (!body) return;
+  const body = parse(z.object({ mobile: z.string().regex(/^\d{10}$/), licenceNumber: z.string().min(5), vehicleRegistration: z.string().min(5) }), request.body, response); if (!body) return;
   const challenge = startOwnerChallenge(body);
   if (!challenge) return failure(response, 401, "IDENTITY_NOT_VERIFIED", "We could not verify those details. Please check them and try again.");
   return success(response, { ...challenge, delivery: "SMS", demoCode: process.env.NODE_ENV !== "production" ? "482913" : undefined });

@@ -19,7 +19,7 @@ describe("system administration service", () => {
   });
 
   it("provisions an area manager and applies an active area assignment", () => {
-    const manager = admin.createManager({ name: "Test Manager", email: "test.manager@tars.local" }, "Administrator");
+    const manager = admin.createManager({ name: "Test Manager", email: "test.manager@tars.local", password: "Provisioned@2026" }, "Administrator");
     const result = admin.assignManager({ managerId: manager.id, areaId: "area-002", activeFrom: "2026-11-14" }, "Administrator");
     expect(result.manager).toMatchObject({ email: "test.manager@tars.local", area: "Bengaluru East" });
     expect(admin.auditLogs[0].action).toBe("AREA_MANAGER_ASSIGNED");
