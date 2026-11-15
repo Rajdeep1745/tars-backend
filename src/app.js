@@ -11,7 +11,10 @@ const app = express();
 
 app.use(express.json());
 app.use((request, response, next) => {
-  response.setHeader("Access-Control-Allow-Origin", process.env.WEB_ORIGIN || "http://localhost:3000");
+  response.setHeader(
+    "Access-Control-Allow-Origin",
+    process.env.WEB_ORIGIN || "http://localhost:3000",
+  );
   response.setHeader("Access-Control-Allow-Credentials", "true");
   response.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Payment-Signature");
   if (request.method === "OPTIONS") return response.sendStatus(204);

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import authService from "./auth.service.js";
 
+const {
+  passwordMatches,
+  makeSession,
+  verifyToken,
+  startOwnerChallenge,
+  verifyOwnerChallenge,
+} = authService;
 const { passwordMatches, makeSession, verifyToken, startOwnerChallenge, verifyOwnerChallenge, verifyStaffCredentials, staffUsers, hashPassword } = authService;
 
 describe("identity service", () => {
@@ -10,8 +17,16 @@ describe("identity service", () => {
   });
 
   it("signs and verifies an unexpired session", () => {
-    const token = makeSession({ userId: "staff-1", name: "Test Officer", role: "police_officer", kind: "staff" });
-    expect(verifyToken(token)).toMatchObject({ userId: "staff-1", role: "police_officer" });
+    const token = makeSession({
+      userId: "staff-1",
+      name: "Test Officer",
+      role: "police_officer",
+      kind: "staff",
+    });
+    expect(verifyToken(token)).toMatchObject({
+      userId: "staff-1",
+      role: "police_officer",
+    });
     expect(verifyToken(`${token}tampered`)).toBeNull();
   });
 

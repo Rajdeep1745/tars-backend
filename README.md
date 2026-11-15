@@ -27,11 +27,11 @@ The service runs at `http://localhost:4000`. Set `WEB_ORIGIN` if the Next.js app
 
 All staff passwords are `Tars@2026`.
 
-| Role | Email |
-| --- | --- |
-| System administrator | `admin@tars.local` |
-| Area manager | `manager@tars.local` |
-| Police officer | `officer@tars.local` |
+| Role                 | Email                |
+| -------------------- | -------------------- |
+| System administrator | `admin@tars.local`   |
+| Area manager         | `manager@tars.local` |
+| Police officer       | `officer@tars.local` |
 
 Owner identity: mobile `9876543210`, licence `KA01 20210001234`; development OTP `482913`.
 

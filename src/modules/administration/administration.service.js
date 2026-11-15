@@ -2,21 +2,76 @@ const crypto = require("crypto");
 const { staffUsers, hashPassword } = require("../auth/auth.service");
 
 const violationTypes = [
-  { id: "vio-001", code: "SIGNAL-RED", name: "Red light violation", category: "Signal compliance", description: "Crossing a signal after it turns red.", isActive: true, updatedAt: "2026-11-14T08:30:00.000Z" },
-  { id: "vio-002", code: "SPEED-OVER", name: "Overspeeding", category: "Road safety", description: "Exceeding the posted speed limit.", isActive: true, updatedAt: "2026-11-13T10:15:00.000Z" },
-  { id: "vio-003", code: "HELMET-NONE", name: "Helmet not worn", category: "Protective equipment", description: "Rider or pillion passenger without an approved helmet.", isActive: true, updatedAt: "2026-11-11T09:00:00.000Z" },
+  {
+    id: "vio-001",
+    code: "SIGNAL-RED",
+    name: "Red light violation",
+    category: "Signal compliance",
+    description: "Crossing a signal after it turns red.",
+    isActive: true,
+    updatedAt: "2026-11-14T08:30:00.000Z",
+  },
+  {
+    id: "vio-002",
+    code: "SPEED-OVER",
+    name: "Overspeeding",
+    category: "Road safety",
+    description: "Exceeding the posted speed limit.",
+    isActive: true,
+    updatedAt: "2026-11-13T10:15:00.000Z",
+  },
+  {
+    id: "vio-003",
+    code: "HELMET-NONE",
+    name: "Helmet not worn",
+    category: "Protective equipment",
+    description: "Rider or pillion passenger without an approved helmet.",
+    isActive: true,
+    updatedAt: "2026-11-11T09:00:00.000Z",
+  },
 ];
 const fineRules = [
-  { id: "fine-001", violationTypeId: "vio-001", amount: 1000, effectiveFrom: "2026-01-01", status: "active" },
-  { id: "fine-002", violationTypeId: "vio-002", amount: 2000, effectiveFrom: "2026-01-01", status: "active" },
-  { id: "fine-003", violationTypeId: "vio-003", amount: 500, effectiveFrom: "2026-01-01", status: "active" },
+  {
+    id: "fine-001",
+    violationTypeId: "vio-001",
+    amount: 1000,
+    effectiveFrom: "2026-01-01",
+    status: "active",
+  },
+  {
+    id: "fine-002",
+    violationTypeId: "vio-002",
+    amount: 2000,
+    effectiveFrom: "2026-01-01",
+    status: "active",
+  },
+  {
+    id: "fine-003",
+    violationTypeId: "vio-003",
+    amount: 500,
+    effectiveFrom: "2026-01-01",
+    status: "active",
+  },
 ];
 const areas = [
-  { id: "area-001", name: "Bengaluru Central", code: "BLR-CEN", isActive: true },
+  {
+    id: "area-001",
+    name: "Bengaluru Central",
+    code: "BLR-CEN",
+    isActive: true,
+  },
   { id: "area-002", name: "Bengaluru East", code: "BLR-EAS", isActive: true },
   { id: "area-003", name: "Bengaluru South", code: "BLR-SOU", isActive: true },
 ];
-const assignments = [{ id: "assign-001", managerId: "usr-manager-001", areaId: "area-001", activeFrom: "2026-01-01", active: true }];
+const assignments = [
+  {
+    id: "assign-001",
+    managerId: "usr-manager-001",
+    areaId: "area-001",
+    activeFrom: "2026-01-01",
+    active: true,
+  },
+];
 const auditLogs = [];
 
 function id(prefix) { return `${prefix}-${crypto.randomUUID()}`; }
