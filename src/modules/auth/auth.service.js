@@ -1,13 +1,32 @@
 const crypto = require("crypto");
 
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+const SESSION_ISSUER = "tars-api";
 const OTP_TTL_MS = 5 * 60 * 1000;
 const MAX_OTP_ATTEMPTS = 5;
 
 const staffUsers = [
-  { id: "usr-admin-001", name: "Ananya Rao", email: "admin@tars.local", role: "system_admin", area: "All configured areas" },
-  { id: "usr-manager-001", name: "Vikram Menon", email: "manager@tars.local", role: "area_manager", area: "Bengaluru Central" },
-  { id: "usr-officer-001", name: "Inspector Arjun Shah", email: "officer@tars.local", role: "police_officer", area: "Bengaluru Central" },
+  {
+    id: "usr-admin-001",
+    name: "Ananya Rao",
+    email: "admin@tars.local",
+    role: "system_admin",
+    area: "All configured areas",
+  },
+  {
+    id: "usr-manager-001",
+    name: "Vikram Menon",
+    email: "manager@tars.local",
+    role: "area_manager",
+    area: "Bengaluru Central",
+  },
+  {
+    id: "usr-officer-001",
+    name: "Inspector Arjun Shah",
+    email: "officer@tars.local",
+    role: "police_officer",
+    area: "Bengaluru Central",
+  },
 ];
 
 const owner = {
@@ -16,57 +35,161 @@ const owner = {
   mobile: "9876543210",
   licence: "KA01 20210001234",
   vehicles: [
-    { id: "veh-001", registration: "KA01AB1234", make: "Tata Nexon", status: "No outstanding challans" },
-    { id: "veh-002", registration: "KA03CD5678", make: "Honda City", status: "1 payment pending" },
+    {
+      id: "veh-001",
+      registration: "KA01AB1234",
+      make: "Tata Nexon",
+      status: "No outstanding challans",
+    },
+    {
+      id: "veh-002",
+      registration: "KA03CD5678",
+      make: "Honda City",
+      status: "1 payment pending",
+    },
   ],
 };
 
-const passwordHash = crypto.scryptSync("Tars@2026", "tars-demo-password", 64).toString("hex");
+const passwordHash = crypto
+  .scryptSync("Tars@2026", "tars-demo-password", 64)
+  .toString("hex");
 const otpChallenges = new Map();
 
-function hashOtp(value) { return crypto.createHash("sha256").update(value).digest("hex"); }
-function normalise(value) { return String(value || "").replace(/\s/g, "").toUpperCase(); }
+function hashOtp(value) {
+  return crypto.createHash("sha256").update(value).digest("hex");
+}
+function normalise(value) {
+  return String(value || "")
+    .replace(/\s/g, "")
+    .toUpperCase();
+}
 function safeEqual(left, right) {
-  const a = Buffer.from(left); const b = Buffer.from(right);
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 function passwordMatches(password) {
-  const candidate = crypto.scryptSync(String(password), "tars-demo-password", 64).toString("hex");
+  const candidate = crypto
+    .scryptSync(String(password), "tars-demo-password", 64)
+    .toString("hex");
   return safeEqual(candidate, passwordHash);
 }
-function createToken(session) {
-  const payload = Buffer.from(JSON.stringify(session)).toString("base64url");
-  const signature = crypto.createHmac("sha256", process.env.SESSION_SECRET || "development-only-secret-change-me").update(payload).digest("base64url");
-  return `${payload}.${signature}`;
+function sessionSecret() {
+  return process.env.SESSION_SECRET || "development-only-secret-change-me";
+}
+function encode(value) {
+  return Buffer.from(JSON.stringify(value)).toString("base64url");
+}
+function sign(value) {
+  return crypto.createHmac("sha256", sessionSecret()).update(value).digest("base64url");
+}
+function createToken(identity) {
+  const now = Math.floor(Date.now() / 1000);
+  const header = encode({ alg: "HS256", typ: "JWT" });
+  const payload = encode({
+    ...identity,
+    sub: identity.userId,
+    iss: SESSION_ISSUER,
+    iat: now,
+    exp: now + SESSION_TTL_MS / 1000,
+  });
+  const signingInput = `${header}.${payload}`;
+  return `${signingInput}.${sign(signingInput)}`;
 }
 function verifyToken(token) {
+  if (!token) return null;
+  const [header, payload, signature, ...rest] = token.split(".");
+  if (!header || !payload || !signature || rest.length) return null;
+  const signingInput = `${header}.${payload}`;
+  const expected = sign(signingInput);
+  if (!safeEqual(signature, expected)) return null;
+  try {
+    const parsedHeader = JSON.parse(Buffer.from(header, "base64url").toString());
+    const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
+    if (
+      parsedHeader.alg !== "HS256" ||
+      parsedHeader.typ !== "JWT" ||
+      claims.iss !== SESSION_ISSUER ||
+      typeof claims.sub !== "string" ||
+      typeof claims.exp !== "number" ||
+      claims.exp <= Math.floor(Date.now() / 1000)
+    )
+      return null;
+    const { sub, exp, ...session } = claims;
+    return { ...session, userId: sub, expiresAt: exp * 1000 };
+  } catch {
+    return null;
+  }
+}
+/*
+ * The browser cookie remains HttpOnly. Its value is now a standard signed JWT,
+ * while this function preserves the application session shape for callers.
+ */
+function makeSession(identity) {
+  return createToken(identity);
+}
+/*
+function legacyCreateToken(session) {
+  const payload = Buffer.from(JSON.stringify(session)).toString("base64url");
+  const signature = crypto
+    .createHmac(
+      "sha256",
+      process.env.SESSION_SECRET || "development-only-secret-change-me",
+    )
+    .update(payload)
+    .digest("base64url");
+  return `${payload}.${signature}`;
+}
+function legacyVerifyToken(token) {
   if (!token || !token.includes(".")) return null;
   const [payload, signature] = token.split(".");
-  const expected = crypto.createHmac("sha256", process.env.SESSION_SECRET || "development-only-secret-change-me").update(payload).digest("base64url");
+  const expected = crypto
+    .createHmac(
+      "sha256",
+      process.env.SESSION_SECRET || "development-only-secret-change-me",
+    )
+    .update(payload)
+    .digest("base64url");
   if (!safeEqual(signature, expected)) return null;
   try {
     const session = JSON.parse(Buffer.from(payload, "base64url").toString());
     return session.expiresAt > Date.now() ? session : null;
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
-function makeSession(identity) {
-  return createToken({ ...identity, expiresAt: Date.now() + SESSION_TTL_MS });
-}
+*/
 function publicSession(session) {
   const { expiresAt, ...identity } = session;
   return { ...identity, expiresAt: new Date(expiresAt).toISOString() };
 }
 function startOwnerChallenge(input) {
-  const matches = input.mobile === owner.mobile && normalise(input.licenceNumber) === normalise(owner.licence);
+  const matches =
+    input.mobile === owner.mobile &&
+    normalise(input.licenceNumber) === normalise(owner.licence);
   if (!matches) return null;
   const challengeId = crypto.randomUUID();
   const code = "482913";
-  otpChallenges.set(challengeId, { ownerId: owner.id, codeHash: hashOtp(code), expiresAt: Date.now() + OTP_TTL_MS, attemptsLeft: MAX_OTP_ATTEMPTS });
-  return { challengeId, expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(), attemptsLeft: MAX_OTP_ATTEMPTS };
+  otpChallenges.set(challengeId, {
+    ownerId: owner.id,
+    codeHash: hashOtp(code),
+    expiresAt: Date.now() + OTP_TTL_MS,
+    attemptsLeft: MAX_OTP_ATTEMPTS,
+  });
+  return {
+    challengeId,
+    expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(),
+    attemptsLeft: MAX_OTP_ATTEMPTS,
+  };
 }
 function verifyOwnerChallenge(challengeId, otp) {
   const challenge = otpChallenges.get(challengeId);
-  if (!challenge || challenge.expiresAt < Date.now() || challenge.attemptsLeft < 1) return { error: "OTP_INVALID" };
+  if (
+    !challenge ||
+    challenge.expiresAt < Date.now() ||
+    challenge.attemptsLeft < 1
+  )
+    return { error: "OTP_INVALID" };
   if (!safeEqual(hashOtp(otp), challenge.codeHash)) {
     challenge.attemptsLeft -= 1;
     return { error: "OTP_INVALID", attemptsLeft: challenge.attemptsLeft };
@@ -75,4 +198,13 @@ function verifyOwnerChallenge(challengeId, otp) {
   return { owner };
 }
 
-module.exports = { staffUsers, owner, passwordMatches, makeSession, verifyToken, publicSession, startOwnerChallenge, verifyOwnerChallenge };
+module.exports = {
+  staffUsers,
+  owner,
+  passwordMatches,
+  makeSession,
+  verifyToken,
+  publicSession,
+  startOwnerChallenge,
+  verifyOwnerChallenge,
+};

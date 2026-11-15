@@ -7,13 +7,25 @@ function readSession(request) {
 }
 function authenticate(request, response, next) {
   const session = readSession(request);
-  if (!session) return failure(response, 401, "AUTHENTICATION_REQUIRED", "Please sign in to continue.");
+  if (!session)
+    return failure(
+      response,
+      401,
+      "AUTHENTICATION_REQUIRED",
+      "Please sign in to continue.",
+    );
   request.session = session;
   next();
 }
 function allowRoles(...roles) {
-  return (request, response, next) => roles.includes(request.session.role)
-    ? next()
-    : failure(response, 403, "FORBIDDEN", "You do not have permission to access this resource.");
+  return (request, response, next) =>
+    roles.includes(request.session.role)
+      ? next()
+      : failure(
+          response,
+          403,
+          "FORBIDDEN",
+          "You do not have permission to access this resource.",
+        );
 }
 module.exports = { authenticate, allowRoles, readSession };
