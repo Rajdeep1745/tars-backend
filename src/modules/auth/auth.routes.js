@@ -49,7 +49,12 @@ router.post("/staff/login", async (request, response) => {
       ? await staffRepository.authenticate(body.email, body.password)
       : verifyStaffCredentials(body.email, body.password);
   } catch {
-    return failure(response, 503, "DATABASE_UNAVAILABLE", "The account service is temporarily unavailable. Please try again.");
+    return failure(
+      response,
+      503,
+      "DATABASE_UNAVAILABLE",
+      "The account service is temporarily unavailable. Please try again.",
+    );
   }
   if (!user)
     return failure(
@@ -58,7 +63,8 @@ router.post("/staff/login", async (request, response) => {
       "INVALID_CREDENTIALS",
       "The email or password is incorrect.",
     );
-  if (staffRepository.isDatabaseConfigured() && user.role === "area_manager") admin.hydrateManager(user);
+  if (staffRepository.isDatabaseConfigured() && user.role === "area_manager")
+    admin.hydrateManager(user);
   const token = makeSession({
     userId: user.id,
     name: user.name,
@@ -97,9 +103,17 @@ router.post("/owner/start", async (request, response) => {
   let verifiedOwner = owner;
   if (ownerRepository.isDatabaseConfigured()) {
     try {
-      verifiedOwner = await ownerRepository.findOwnerByIdentity(body.mobile, body.licenceNumber);
+      verifiedOwner = await ownerRepository.findOwnerByIdentity(
+        body.mobile,
+        body.licenceNumber,
+      );
     } catch {
-      return failure(response, 503, "DATABASE_UNAVAILABLE", "The owner account service is temporarily unavailable.");
+      return failure(
+        response,
+        503,
+        "DATABASE_UNAVAILABLE",
+        "The owner account service is temporarily unavailable.",
+      );
     }
   }
   const challenge = startOwnerChallenge(body, verifiedOwner);
@@ -147,7 +161,11 @@ router.post("/owner/verify-otp", (request, response) => {
   });
   response.cookie("tars_session", token, cookieOptions);
   return success(response, {
-    user: { id: verifiedOwner.id, name: verifiedOwner.name, role: "vehicle_owner" },
+    user: {
+      id: verifiedOwner.id,
+      name: verifiedOwner.name,
+      role: "vehicle_owner",
+    },
     redirectTo: "/owner/vehicles",
   });
 });

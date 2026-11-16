@@ -11,7 +11,10 @@ function hashPassword(password, salt = crypto.randomBytes(16).toString("hex")) {
 function passwordMatchesHash(password, storedHash) {
   const [salt, hash] = String(storedHash || "").split(":");
   if (!salt || !hash) return false;
-  return safeEqual(crypto.scryptSync(String(password), salt, 64).toString("hex"), hash);
+  return safeEqual(
+    crypto.scryptSync(String(password), salt, 64).toString("hex"),
+    hash,
+  );
 }
 const staffUsers = [
   {
@@ -96,7 +99,11 @@ function verifyStaffCredentials(email, password, requiredRole) {
     !passwordMatchesHash(password, user.passwordHash)
   )
     return null;
-  if (user.role === "area_manager" && (!user.area || user.area === "Unassigned")) return null;
+  if (
+    user.role === "area_manager" &&
+    (!user.area || user.area === "Unassigned")
+  )
+    return null;
   return user;
 }
 function sessionSecret() {
@@ -106,7 +113,10 @@ function encode(value) {
   return Buffer.from(JSON.stringify(value)).toString("base64url");
 }
 function sign(value) {
-  return crypto.createHmac("sha256", sessionSecret()).update(value).digest("base64url");
+  return crypto
+    .createHmac("sha256", sessionSecret())
+    .update(value)
+    .digest("base64url");
 }
 function createToken(identity) {
   const now = Math.floor(Date.now() / 1000);
@@ -129,7 +139,9 @@ function verifyToken(token) {
   const expected = sign(signingInput);
   if (!safeEqual(signature, expected)) return null;
   try {
-    const parsedHeader = JSON.parse(Buffer.from(header, "base64url").toString());
+    const parsedHeader = JSON.parse(
+      Buffer.from(header, "base64url").toString(),
+    );
     const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
     if (
       parsedHeader.alg !== "HS256" ||
@@ -189,7 +201,10 @@ function publicSession(session) {
   return { ...identity, expiresAt: new Date(expiresAt).toISOString() };
 }
 function startOwnerChallenge(input, verifiedOwner = owner) {
-  const matches = verifiedOwner && input.mobile === verifiedOwner.mobile && normalise(input.licenceNumber) === normalise(verifiedOwner.licence);
+  const matches =
+    verifiedOwner &&
+    input.mobile === verifiedOwner.mobile &&
+    normalise(input.licenceNumber) === normalise(verifiedOwner.licence);
   if (!matches) return null;
   const challengeId = crypto.randomUUID();
   const code = "482913";

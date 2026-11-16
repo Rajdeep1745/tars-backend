@@ -6,9 +6,21 @@ const pool = connectionString ? new Pool({ connectionString }) : null;
 async function transaction(work) {
   if (!pool) throw new Error("DATABASE_URL is not configured.");
   const client = await pool.connect();
-  try { await client.query("BEGIN"); const value = await work(client); await client.query("COMMIT"); return value; }
-  catch (error) { await client.query("ROLLBACK"); throw error; }
-  finally { client.release(); }
+  try {
+    await client.query("BEGIN");
+    const value = await work(client);
+    await client.query("COMMIT");
+    return value;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
-module.exports = { pool, isDatabaseConfigured: () => Boolean(pool), transaction };
+module.exports = {
+  pool,
+  isDatabaseConfigured: () => Boolean(pool),
+  transaction,
+};

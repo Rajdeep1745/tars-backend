@@ -179,22 +179,72 @@ router.patch("/fine-rules/:id", (request, response) => {
     : failure(response, 404, "NOT_FOUND", "That fine rule no longer exists.");
 });
 router.get("/areas", async (_request, response) => {
-  try { return success(response, staffRepository.isDatabaseConfigured() ? await staffRepository.listAreas() : admin.areas); }
-  catch { return failure(response, 503, "DATABASE_UNAVAILABLE", "The administration database is unavailable."); }
+  try {
+    return success(
+      response,
+      staffRepository.isDatabaseConfigured()
+        ? await staffRepository.listAreas()
+        : admin.areas,
+    );
+  } catch {
+    return failure(
+      response,
+      503,
+      "DATABASE_UNAVAILABLE",
+      "The administration database is unavailable.",
+    );
+  }
 });
 router.get("/area-managers", async (_request, response) => {
-  try { return success(response, staffRepository.isDatabaseConfigured() ? await staffRepository.listManagers() : staffUsers.filter((item) => item.role === "area_manager").map(admin.managerView)); }
-  catch { return failure(response, 503, "DATABASE_UNAVAILABLE", "The administration database is unavailable."); }
+  try {
+    return success(
+      response,
+      staffRepository.isDatabaseConfigured()
+        ? await staffRepository.listManagers()
+        : staffUsers
+            .filter((item) => item.role === "area_manager")
+            .map(admin.managerView),
+    );
+  } catch {
+    return failure(
+      response,
+      503,
+      "DATABASE_UNAVAILABLE",
+      "The administration database is unavailable.",
+    );
+  }
 });
 router.post("/area-managers", async (request, response) => {
   const body = parse(managerSchema, request.body, response);
   if (!body) return;
   if (staffRepository.isDatabaseConfigured()) {
     try {
-      const manager = await staffRepository.createManager(body, request.session.userId);
-      return manager.error ? failure(response, 400, manager.error, "Choose an active jurisdiction.") : success(response.status(201), manager);
+      const manager = await staffRepository.createManager(
+        body,
+        request.session.userId,
+      );
+      return manager.error
+        ? failure(
+            response,
+            400,
+            manager.error,
+            "Choose an active jurisdiction.",
+          )
+        : success(response.status(201), manager);
     } catch (error) {
-      return error.code === "23505" ? failure(response, 409, "EMAIL_EXISTS", "An account already uses that email address.") : failure(response, 503, "DATABASE_UNAVAILABLE", "The administration database is unavailable.");
+      return error.code === "23505"
+        ? failure(
+            response,
+            409,
+            "EMAIL_EXISTS",
+            "An account already uses that email address.",
+          )
+        : failure(
+            response,
+            503,
+            "DATABASE_UNAVAILABLE",
+            "The administration database is unavailable.",
+          );
     }
   }
   if (staffUsers.some((item) => item.email === body.email.toLowerCase()))
@@ -204,9 +254,22 @@ router.post("/area-managers", async (request, response) => {
       "EMAIL_EXISTS",
       "An account already uses that email address.",
     );
-  if (!admin.areas.some((area) => area.id === body.areaId && area.isActive)) return failure(response, 400, "INVALID_ASSIGNMENT", "Choose an active jurisdiction.");
+  if (!admin.areas.some((area) => area.id === body.areaId && area.isActive))
+    return failure(
+      response,
+      400,
+      "INVALID_ASSIGNMENT",
+      "Choose an active jurisdiction.",
+    );
   const manager = admin.createManager(body, request.session.name);
-  const result = admin.assignManager({ managerId: manager.id, areaId: body.areaId, activeFrom: new Date().toISOString().slice(0, 10) }, request.session.name);
+  const result = admin.assignManager(
+    {
+      managerId: manager.id,
+      areaId: body.areaId,
+      activeFrom: new Date().toISOString().slice(0, 10),
+    },
+    request.session.name,
+  );
   return success(response.status(201), result.manager);
 });
 router.post("/area-manager-assignments", (request, response) => {
