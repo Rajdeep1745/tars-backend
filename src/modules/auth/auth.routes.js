@@ -2,15 +2,17 @@ const express = require("express");
 const { z } = require("zod");
 const { success, failure } = require("../../shared/http");
 const {
-  staffUsers,
   owner,
-  passwordMatches,
+  verifyStaffCredentials,
   makeSession,
   publicSession,
   startOwnerChallenge,
   verifyOwnerChallenge,
 } = require("./auth.service");
 const { authenticate } = require("./auth.middleware");
+const staffRepository = require("./staff.repository");
+const ownerRepository = require("../owner/owner.repository");
+const admin = require("../administration/administration.service");
 
 const router = express.Router();
 const cookieOptions = {
@@ -34,23 +36,29 @@ function parse(schema, body, response) {
       null);
 }
 
-router.post("/staff/login", (request, response) => {
+router.post("/staff/login", async (request, response) => {
   const body = parse(
     z.object({ email: z.string().email(), password: z.string().min(8) }),
     request.body,
     response,
   );
   if (!body) return;
-  const user = staffUsers.find(
-    (item) => item.email.toLowerCase() === body.email.toLowerCase(),
-  );
-  if (!user || !passwordMatches(body.password))
+  let user;
+  try {
+    user = staffRepository.isDatabaseConfigured()
+      ? await staffRepository.authenticate(body.email, body.password)
+      : verifyStaffCredentials(body.email, body.password);
+  } catch {
+    return failure(response, 503, "DATABASE_UNAVAILABLE", "The account service is temporarily unavailable. Please try again.");
+  }
+  if (!user)
     return failure(
       response,
       401,
       "INVALID_CREDENTIALS",
       "The email or password is incorrect.",
     );
+  if (staffRepository.isDatabaseConfigured() && user.role === "area_manager") admin.hydrateManager(user);
   const token = makeSession({
     userId: user.id,
     name: user.name,
@@ -76,7 +84,7 @@ router.post("/staff/login", (request, response) => {
   });
 });
 
-router.post("/owner/start", (request, response) => {
+router.post("/owner/start", async (request, response) => {
   const body = parse(
     z.object({
       mobile: z.string().regex(/^\d{10}$/),
@@ -86,7 +94,15 @@ router.post("/owner/start", (request, response) => {
     response,
   );
   if (!body) return;
-  const challenge = startOwnerChallenge(body);
+  let verifiedOwner = owner;
+  if (ownerRepository.isDatabaseConfigured()) {
+    try {
+      verifiedOwner = await ownerRepository.findOwnerByIdentity(body.mobile, body.licenceNumber);
+    } catch {
+      return failure(response, 503, "DATABASE_UNAVAILABLE", "The owner account service is temporarily unavailable.");
+    }
+  }
+  const challenge = startOwnerChallenge(body, verifiedOwner);
   if (!challenge)
     return failure(
       response,
@@ -122,15 +138,16 @@ router.post("/owner/verify-otp", (request, response) => {
         ? undefined
         : { attemptsLeft: [String(result.attemptsLeft)] },
     );
+  const verifiedOwner = result.owner;
   const token = makeSession({
-    userId: owner.id,
-    name: owner.name,
+    userId: verifiedOwner.id,
+    name: verifiedOwner.name,
     role: "vehicle_owner",
     kind: "owner",
   });
   response.cookie("tars_session", token, cookieOptions);
   return success(response, {
-    user: { id: owner.id, name: owner.name, role: "vehicle_owner" },
+    user: { id: verifiedOwner.id, name: verifiedOwner.name, role: "vehicle_owner" },
     redirectTo: "/owner/vehicles",
   });
 });

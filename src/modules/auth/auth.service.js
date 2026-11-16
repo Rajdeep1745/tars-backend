@@ -20,6 +20,8 @@ const staffUsers = [
     email: "admin@tars.local",
     role: "system_admin",
     area: "All configured areas",
+    isActive: true,
+    passwordHash: hashPassword("Tars@2026"),
   },
   {
     id: "usr-manager-001",
@@ -27,6 +29,8 @@ const staffUsers = [
     email: "manager@tars.local",
     role: "area_manager",
     area: "Bengaluru Central",
+    isActive: true,
+    passwordHash: hashPassword("Tars@2026"),
   },
   {
     id: "usr-officer-001",
@@ -34,6 +38,8 @@ const staffUsers = [
     email: "officer@tars.local",
     role: "police_officer",
     area: "Bengaluru Central",
+    isActive: true,
+    passwordHash: hashPassword("Tars@2026"),
   },
 ];
 
@@ -58,9 +64,6 @@ const owner = {
   ],
 };
 
-const passwordHash = crypto
-  .scryptSync("Tars@2026", "tars-demo-password", 64)
-  .toString("hex");
 const otpChallenges = new Map();
 
 function hashOtp(value) {
@@ -79,10 +82,20 @@ function safeEqual(left, right) {
 function passwordMatches(password) {
   return passwordMatchesHash(password, staffUsers[0].passwordHash);
 }
-function findStaffUser(email) { return staffUsers.find((item) => item.email.toLowerCase() === String(email).toLowerCase()); }
+function findStaffUser(email) {
+  return staffUsers.find(
+    (item) => item.email.toLowerCase() === String(email).toLowerCase(),
+  );
+}
 function verifyStaffCredentials(email, password, requiredRole) {
   const user = findStaffUser(email);
-  if (!user || user.isActive === false || (requiredRole && user.role !== requiredRole) || !passwordMatchesHash(password, user.passwordHash)) return null;
+  if (
+    !user ||
+    user.isActive === false ||
+    (requiredRole && user.role !== requiredRole) ||
+    !passwordMatchesHash(password, user.passwordHash)
+  )
+    return null;
   if (user.role === "area_manager" && (!user.area || user.area === "Unassigned")) return null;
   return user;
 }
@@ -175,13 +188,13 @@ function publicSession(session) {
   const { expiresAt, ...identity } = session;
   return { ...identity, expiresAt: new Date(expiresAt).toISOString() };
 }
-function startOwnerChallenge(input) {
-  const matches = input.mobile === owner.mobile && normalise(input.licenceNumber) === normalise(owner.licence) && owner.vehicles.some((vehicle) => normalise(vehicle.registration) === normalise(input.vehicleRegistration));
+function startOwnerChallenge(input, verifiedOwner = owner) {
+  const matches = verifiedOwner && input.mobile === verifiedOwner.mobile && normalise(input.licenceNumber) === normalise(verifiedOwner.licence);
   if (!matches) return null;
   const challengeId = crypto.randomUUID();
   const code = "482913";
   otpChallenges.set(challengeId, {
-    ownerId: owner.id,
+    owner: verifiedOwner,
     codeHash: hashOtp(code),
     expiresAt: Date.now() + OTP_TTL_MS,
     attemptsLeft: MAX_OTP_ATTEMPTS,
@@ -205,13 +218,17 @@ function verifyOwnerChallenge(challengeId, otp) {
     return { error: "OTP_INVALID", attemptsLeft: challenge.attemptsLeft };
   }
   otpChallenges.delete(challengeId);
-  return { owner };
+  return { owner: challenge.owner };
 }
 
 module.exports = {
   staffUsers,
   owner,
+  hashPassword,
   passwordMatches,
+  passwordMatchesHash,
+  findStaffUser,
+  verifyStaffCredentials,
   makeSession,
   verifyToken,
   publicSession,

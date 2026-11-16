@@ -1,13 +1,6 @@
 import { describe, expect, it } from "vitest";
 import authService from "./auth.service.js";
 
-const {
-  passwordMatches,
-  makeSession,
-  verifyToken,
-  startOwnerChallenge,
-  verifyOwnerChallenge,
-} = authService;
 const { passwordMatches, makeSession, verifyToken, startOwnerChallenge, verifyOwnerChallenge, verifyStaffCredentials, staffUsers, hashPassword } = authService;
 
 describe("identity service", () => {
@@ -30,10 +23,10 @@ describe("identity service", () => {
     expect(verifyToken(`${token}tampered`)).toBeNull();
   });
 
-  it("issues a challenge only for the linked owner identity and consumes a valid OTP once", () => {
-    expect(startOwnerChallenge({ mobile: "9876543210", licenceNumber: "invalid", vehicleRegistration: "KA01AB1234" })).toBeNull();
-    expect(startOwnerChallenge({ mobile: "9876543210", licenceNumber: "KA01 20210001234", vehicleRegistration: "KA01AB1234" })).toBeTruthy();
-    const challenge = startOwnerChallenge({ mobile: "9876543210", licenceNumber: "KA01 20210001234", vehicleRegistration: "KA01AB1234" });
+  it("issues an OTP using only the linked mobile number and driving licence, then consumes it once", () => {
+    expect(startOwnerChallenge({ mobile: "9876543210", licenceNumber: "invalid" })).toBeNull();
+    expect(startOwnerChallenge({ mobile: "9876543210", licenceNumber: "KA01 20210001234" })).toBeTruthy();
+    const challenge = startOwnerChallenge({ mobile: "9876543210", licenceNumber: "KA01 20210001234" });
     expect(challenge).toBeTruthy();
     expect(verifyOwnerChallenge(challenge.challengeId, "000000")).toMatchObject({ error: "OTP_INVALID", attemptsLeft: 4 });
     expect(verifyOwnerChallenge(challenge.challengeId, "482913").owner.id).toBe("own-001");

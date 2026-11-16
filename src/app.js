@@ -1,3 +1,4 @@
+require("./shared/env");
 const express = require("express");
 const { authRouter } = require("./modules/auth/auth.routes");
 const { dashboardRouter } = require("./modules/dashboard/dashboard.routes");
@@ -17,6 +18,7 @@ app.use((request, response, next) => {
   );
   response.setHeader("Access-Control-Allow-Credentials", "true");
   response.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Payment-Signature");
+  response.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
   if (request.method === "OPTIONS") return response.sendStatus(204);
   next();
 });
@@ -34,8 +36,8 @@ app.get("/api/v1/health", (_request, response) => {
 app.use("/api/v1/auth", authRouter);
 app.use("/api/v1/dashboard", dashboardRouter);
 app.use("/api/v1/admin", administrationRouter);
+app.use("/api/v1/manager", managerRouter);
 app.use("/api/v1", ownerRouter);
-app.use("/api/v1", managerRouter);
 app.post("/api/v1/webhooks/payments", (request, response) => {
   if (!process.env.PAYMENT_SIMULATOR_SECRET || request.get("x-payment-signature") !== process.env.PAYMENT_SIMULATOR_SECRET)
     return failure(response, 401, "INVALID_WEBHOOK_SIGNATURE", "Payment callback could not be verified.");
