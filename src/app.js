@@ -1,4 +1,4 @@
-require("./shared/env");
+require("dotenv").config({ quiet: true });
 const express = require("express");
 const { authRouter } = require("./modules/auth/auth.routes");
 const { dashboardRouter } = require("./modules/dashboard/dashboard.routes");
@@ -23,7 +23,11 @@ app.use((request, response, next) => {
   next();
 });
 
-app.get("/api/v1/health", (_request, response) => {
+app.use("/api/v1", (request, response) =>
+  failure(response, 404, "NOT_FOUND", `No route matches ${request.method} ${request.path}.`),
+);
+
+app.get("/api/health", (_request, response) => {
   response.status(200).json({
     data: {
       service: "tars-api",
@@ -33,12 +37,12 @@ app.get("/api/v1/health", (_request, response) => {
   });
 });
 
-app.use("/api/v1/auth", authRouter);
-app.use("/api/v1/dashboard", dashboardRouter);
-app.use("/api/v1/admin", administrationRouter);
-app.use("/api/v1/manager", managerRouter);
-app.use("/api/v1", ownerRouter);
-app.post("/api/v1/webhooks/payments", (request, response) => {
+app.use("/api/auth", authRouter);
+app.use("/api/dashboard", dashboardRouter);
+app.use("/api/admin", administrationRouter);
+app.use("/api/manager", managerRouter);
+app.use("/api", ownerRouter);
+app.post("/api/webhooks/payments", (request, response) => {
   if (!process.env.PAYMENT_SIMULATOR_SECRET || request.get("x-payment-signature") !== process.env.PAYMENT_SIMULATOR_SECRET)
     return failure(response, 401, "INVALID_WEBHOOK_SIGNATURE", "Payment callback could not be verified.");
   const { eventId, paymentId, status } = request.body ?? {};

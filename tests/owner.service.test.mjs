@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import ownerService from "./owner.service.js";
+import ownerService from "../src/modules/owner/owner.service.js";
 
 describe("owner service", () => {
   it("does not disclose a different owner's vehicle or challan", () => {

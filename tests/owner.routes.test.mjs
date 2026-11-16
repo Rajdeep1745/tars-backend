@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import appModule from "../../app.js";
-import authService from "../auth/auth.service.js";
+import appModule from "../src/app.js";
+import authService from "../src/modules/auth/auth.service.js";
 
 const { app } = appModule;
 const { makeSession } = authService;
@@ -19,14 +19,14 @@ function request(url, cookie) {
 
 describe("owner protected routes", () => {
   it("rejects anonymous owner data access", async () => {
-    const response = await request("/api/v1/challans");
+    const response = await request("/api/challans");
     expect(response.status).toBe(401);
     expect(response.body.error.code).toBe("AUTHENTICATION_REQUIRED");
   });
 
   it("does not expose records for another owner session", async () => {
     const token = makeSession({ userId: "other-owner", name: "Other", role: "vehicle_owner", kind: "owner" });
-    const response = await request("/api/v1/challans/chal-001", `tars_session=${token}`);
+    const response = await request("/api/challans/chal-001", `tars_session=${token}`);
     expect(response.status).toBe(404);
     expect(response.body.error.code).toBe("CHALLAN_NOT_FOUND");
   });

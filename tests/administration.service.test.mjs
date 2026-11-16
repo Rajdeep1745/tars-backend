@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import admin from "./administration.service.js";
+import admin from "../src/modules/administration/administration.service.js";
 
 describe("system administration service", () => {
   it("creates and deactivates a violation type with an audit event", () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import appModule from "../../app.js";
-import authService from "../auth/auth.service.js";
+import appModule from "../src/app.js";
+import authService from "../src/modules/auth/auth.service.js";
 
 const { app } = appModule;
 const { makeSession } = authService;
@@ -34,14 +34,14 @@ describe("area manager protected routes", () => {
       role: "area_manager",
       kind: "staff",
     });
-    const response = await request("/api/v1/manager/overview", `tars_session=${token}`);
+    const response = await request("/api/manager/overview", `tars_session=${token}`);
 
     expect(response.status).toBe(200);
     expect(response.body.data.manager).toMatchObject({ name: "Vikram Menon", area: "Bengaluru Central" });
   });
 
   it("allows the browser PATCH preflight needed to save an appeal decision", async () => {
-    const response = await request("/api/v1/manager/appeals/appeal-1/status", undefined, "OPTIONS");
+    const response = await request("/api/manager/appeals/appeal-1/status", undefined, "OPTIONS");
 
     expect(response.status).toBe(204);
     expect(response.headers["access-control-allow-methods"]).toContain("PATCH");

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import authService from "./auth.service.js";
+import authService from "../src/modules/auth/auth.service.js";
 
 const { passwordMatches, makeSession, verifyToken, startOwnerChallenge, verifyOwnerChallenge, verifyStaffCredentials, staffUsers, hashPassword } = authService;
 

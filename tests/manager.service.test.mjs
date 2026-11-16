@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import manager from "./manager.service.js";
+import manager from "../src/modules/manager/manager.service.js";
 
 describe("area manager service", () => {
   it("limits officers and reports to the manager's active jurisdiction", () => {

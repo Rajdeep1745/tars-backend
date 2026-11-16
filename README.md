@@ -14,14 +14,14 @@ The service runs at `http://localhost:4000`. Set `WEB_ORIGIN` if the Next.js app
 
 ## Implemented API
 
-- `GET /api/v1/health`
-- `POST /api/v1/auth/staff/login`
-- `POST /api/v1/auth/owner/start`
-- `POST /api/v1/auth/owner/verify-otp`
-- `GET /api/v1/auth/session`
-- `POST /api/v1/auth/logout`
-- `GET /api/v1/dashboard/staff`
-- `GET /api/v1/dashboard/owner`
+- `GET /api/health`
+- `POST /api/auth/staff/login`
+- `POST /api/auth/owner/start`
+- `POST /api/auth/owner/verify-otp`
+- `GET /api/auth/session`
+- `POST /api/auth/logout`
+- `GET /api/dashboard/staff`
+- `GET /api/dashboard/owner`
 
 ## Demo accounts
 
