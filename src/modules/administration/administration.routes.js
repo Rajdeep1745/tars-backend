@@ -2,9 +2,7 @@ const express = require("express");
 const { z } = require("zod");
 const { success, failure } = require("../../shared/http");
 const { authenticate, allowRoles } = require("../auth/auth.middleware");
-const { staffUsers } = require("../auth/auth.service");
-const admin = require("./administration.service");
-const staffRepository = require("../auth/staff.repository");
+const repository = require("./administration.repository");
 
 const router = express.Router();
 const violationSchema = z.object({
@@ -14,7 +12,7 @@ const violationSchema = z.object({
   description: z.string().trim().min(5).max(300),
 });
 const fineRuleSchema = z.object({
-  violationTypeId: z.string().min(1),
+  violationTypeId: z.string().uuid(),
   amount: z.coerce.number().positive().max(1000000),
   effectiveFrom: z.string().date(),
 });
@@ -22,133 +20,123 @@ const managerSchema = z.object({
   name: z.string().trim().min(3).max(100),
   email: z.string().email(),
   password: z.string().min(12).max(128),
-  areaId: z.string().min(1),
+  areaId: z.string().uuid(),
 });
 const assignmentSchema = z.object({
-  managerId: z.string().min(1),
-  areaId: z.string().min(1),
+  managerId: z.string().uuid(),
+  areaId: z.string().uuid(),
   activeFrom: z.string().date(),
 });
+
 function parse(schema, body, response) {
   const result = schema.safeParse(body);
-  return result.success
-    ? result.data
-    : (failure(
-        response,
-        400,
-        "VALIDATION_ERROR",
-        "Please correct the highlighted fields.",
-        result.error.flatten().fieldErrors,
-      ),
-      null);
+  if (result.success) return result.data;
+  failure(
+    response,
+    400,
+    "VALIDATION_ERROR",
+    "Please correct the highlighted fields.",
+    result.error.flatten().fieldErrors,
+  );
+  return null;
 }
 
-router.use(authenticate, allowRoles("system_admin"));
-router.get("/overview", (request, response) =>
-  success(response, {
-    metrics: [
-      {
-        label: "Active violation types",
-        value: String(
-          admin.violationTypes.filter((item) => item.isActive).length,
-        ),
-        detail: "Available to officers",
-      },
-      {
-        label: "Fine rules",
-        value: String(admin.fineRules.length),
-        detail: "Effective-dated rules",
-      },
-      {
-        label: "Area managers",
-        value: String(
-          staffUsers.filter(
-            (item) => item.role === "area_manager" && item.isActive !== false,
-          ).length,
-        ),
-        detail: "Provisioned accounts",
-      },
-      {
-        label: "Audit events",
-        value: String(admin.auditLogs.length + 24),
-        detail: "Traceable changes",
-      },
-    ],
-    recentAudit: admin.auditLogs.slice(0, 5),
-  }),
-);
-router.get("/violation-types", (_request, response) =>
-  success(response, admin.violationTypes),
-);
-router.post("/violation-types", (request, response) => {
-  const body = parse(violationSchema, request.body, response);
-  if (!body) return;
-  if (
-    admin.violationTypes.some((item) => item.code === body.code.toUpperCase())
-  )
+function unavailable(response) {
+  return failure(
+    response,
+    503,
+    "DATABASE_UNAVAILABLE",
+    "The administration database is unavailable.",
+  );
+}
+
+function databaseError(response, error) {
+  if (error.code === "23505")
     return failure(
       response,
       409,
-      "VIOLATION_CODE_EXISTS",
-      "A violation type already uses that code.",
+      "CONFLICT",
+      "A record with those unique values already exists.",
     );
-  return success(
-    response.status(201),
-    admin.createViolation(body, request.session.name),
-  );
+  return unavailable(response);
+}
+
+router.use(authenticate, allowRoles("system_admin"));
+
+router.get("/overview", async (_request, response) => {
+  try {
+    return success(response, await repository.overview());
+  } catch {
+    return unavailable(response);
+  }
 });
-router.patch("/violation-types/:id", (request, response) => {
+router.get("/violation-types", async (_request, response) => {
+  try {
+    return success(response, await repository.listViolationTypes());
+  } catch {
+    return unavailable(response);
+  }
+});
+router.post("/violation-types", async (request, response) => {
+  const body = parse(violationSchema, request.body, response);
+  if (!body) return;
+  try {
+    return success(
+      response.status(201),
+      await repository.createViolation(body, request.session.userId),
+    );
+  } catch (error) {
+    return databaseError(response, error);
+  }
+});
+router.patch("/violation-types/:id", async (request, response) => {
   const body = parse(
     violationSchema.partial().extend({ isActive: z.boolean().optional() }),
     request.body,
     response,
   );
   if (!body) return;
-  const item = admin.updateViolation(
-    request.params.id,
-    body,
-    request.session.name,
-  );
-  return item
-    ? success(response, item)
-    : failure(
-        response,
-        404,
-        "NOT_FOUND",
-        "That violation type no longer exists.",
-      );
+  try {
+    const item = await repository.updateViolation(
+      request.params.id,
+      body,
+      request.session.userId,
+    );
+    return item
+      ? success(response, item)
+      : failure(
+          response,
+          404,
+          "NOT_FOUND",
+          "That violation type no longer exists.",
+        );
+  } catch (error) {
+    return databaseError(response, error);
+  }
 });
-router.get("/fine-rules", (_request, response) =>
-  success(
-    response,
-    admin.fineRules.map((rule) => ({
-      ...rule,
-      violation:
-        admin.violationTypes.find((item) => item.id === rule.violationTypeId)
-          ?.name ?? "Unknown violation",
-    })),
-  ),
-);
-router.post("/fine-rules", (request, response) => {
+router.get("/fine-rules", async (_request, response) => {
+  try {
+    return success(response, await repository.listFineRules());
+  } catch {
+    return unavailable(response);
+  }
+});
+router.post("/fine-rules", async (request, response) => {
   const body = parse(fineRuleSchema, request.body, response);
   if (!body) return;
-  if (
-    !admin.violationTypes.some(
-      (item) => item.id === body.violationTypeId && item.isActive,
-    )
-  )
-    return failure(
-      response,
-      400,
-      "INVALID_VIOLATION_TYPE",
-      "Choose an active violation type.",
+  try {
+    const result = await repository.createFineRule(
+      body,
+      request.session.userId,
     );
-  return success(
-    response.status(201),
-    admin.createFineRule(body, request.session.name),
-  );
+    return result.error
+      ? failure(response, 400, result.error, "Choose an active violation type.")
+      : success(response.status(201), result);
+  } catch (error) {
+    return databaseError(response, error);
+  }
 });
-router.patch("/fine-rules/:id", (request, response) => {
+router.patch("/fine-rules/:id", async (request, response) => {
   const body = parse(
     fineRuleSchema
       .partial()
@@ -157,146 +145,93 @@ router.patch("/fine-rules/:id", (request, response) => {
     response,
   );
   if (!body) return;
-  if (
-    body.violationTypeId &&
-    !admin.violationTypes.some(
-      (item) => item.id === body.violationTypeId && item.isActive,
-    )
-  )
-    return failure(
-      response,
-      400,
-      "INVALID_VIOLATION_TYPE",
-      "Choose an active violation type.",
+  try {
+    const result = await repository.updateFineRule(
+      request.params.id,
+      body,
+      request.session.userId,
     );
-  const rule = admin.updateFineRule(
-    request.params.id,
-    body,
-    request.session.name,
-  );
-  return rule
-    ? success(response, rule)
-    : failure(response, 404, "NOT_FOUND", "That fine rule no longer exists.");
+    if (result?.error)
+      return failure(
+        response,
+        400,
+        result.error,
+        "Choose an active violation type.",
+      );
+    return result
+      ? success(response, result)
+      : failure(response, 404, "NOT_FOUND", "That fine rule no longer exists.");
+  } catch (error) {
+    return databaseError(response, error);
+  }
 });
 router.get("/areas", async (_request, response) => {
   try {
-    return success(
-      response,
-      staffRepository.isDatabaseConfigured()
-        ? await staffRepository.listAreas()
-        : admin.areas,
-    );
+    return success(response, await repository.listAreas());
   } catch {
-    return failure(
-      response,
-      503,
-      "DATABASE_UNAVAILABLE",
-      "The administration database is unavailable.",
-    );
+    return unavailable(response);
   }
 });
 router.get("/area-managers", async (_request, response) => {
   try {
-    return success(
-      response,
-      staffRepository.isDatabaseConfigured()
-        ? await staffRepository.listManagers()
-        : staffUsers
-            .filter((item) => item.role === "area_manager")
-            .map(admin.managerView),
-    );
+    return success(response, await repository.listManagers());
   } catch {
-    return failure(
-      response,
-      503,
-      "DATABASE_UNAVAILABLE",
-      "The administration database is unavailable.",
-    );
+    return unavailable(response);
   }
 });
 router.post("/area-managers", async (request, response) => {
   const body = parse(managerSchema, request.body, response);
   if (!body) return;
-  if (staffRepository.isDatabaseConfigured()) {
-    try {
-      const manager = await staffRepository.createManager(
-        body,
-        request.session.userId,
-      );
-      return manager.error
-        ? failure(
-            response,
-            400,
-            manager.error,
-            "Choose an active jurisdiction.",
-          )
-        : success(response.status(201), manager);
-    } catch (error) {
-      return error.code === "23505"
-        ? failure(
-            response,
-            409,
-            "EMAIL_EXISTS",
-            "An account already uses that email address.",
-          )
-        : failure(
-            response,
-            503,
-            "DATABASE_UNAVAILABLE",
-            "The administration database is unavailable.",
-          );
-    }
+  try {
+    const result = await repository.createManager(body, request.session.userId);
+    return result.error
+      ? failure(response, 400, result.error, "Choose an active jurisdiction.")
+      : success(response.status(201), result);
+  } catch (error) {
+    return databaseError(response, error);
   }
-  if (staffUsers.some((item) => item.email === body.email.toLowerCase()))
-    return failure(
-      response,
-      409,
-      "EMAIL_EXISTS",
-      "An account already uses that email address.",
-    );
-  if (!admin.areas.some((area) => area.id === body.areaId && area.isActive))
-    return failure(
-      response,
-      400,
-      "INVALID_ASSIGNMENT",
-      "Choose an active jurisdiction.",
-    );
-  const manager = admin.createManager(body, request.session.name);
-  const result = admin.assignManager(
-    {
-      managerId: manager.id,
-      areaId: body.areaId,
-      activeFrom: new Date().toISOString().slice(0, 10),
-    },
-    request.session.name,
-  );
-  return success(response.status(201), result.manager);
 });
-router.post("/area-manager-assignments", (request, response) => {
+router.post("/area-manager-assignments", async (request, response) => {
   const body = parse(assignmentSchema, request.body, response);
   if (!body) return;
-  const result = admin.assignManager(body, request.session.name);
-  return result
-    ? success(response.status(201), result)
-    : failure(
-        response,
-        400,
-        "INVALID_ASSIGNMENT",
-        "Choose an active area and an area-manager account.",
-      );
+  try {
+    const result = await repository.assignManager(body, request.session.userId);
+    return result
+      ? success(response.status(201), result)
+      : failure(
+          response,
+          400,
+          "INVALID_ASSIGNMENT",
+          "Choose an active area and an area-manager account.",
+        );
+  } catch {
+    return unavailable(response);
+  }
 });
-router.delete("/area-managers/:id", (request, response) => {
-  const manager = admin.deleteManager(request.params.id, request.session.name);
-  return manager
-    ? success(response, { id: manager.id, removed: true })
-    : failure(
-        response,
-        404,
-        "NOT_FOUND",
-        "That area-manager account no longer exists.",
-      );
+router.delete("/area-managers/:id", async (request, response) => {
+  try {
+    const manager = await repository.deactivateManager(
+      request.params.id,
+      request.session.userId,
+    );
+    return manager
+      ? success(response, { id: manager.id, removed: true })
+      : failure(
+          response,
+          404,
+          "NOT_FOUND",
+          "That area-manager account no longer exists.",
+        );
+  } catch {
+    return unavailable(response);
+  }
 });
-router.get("/audit-logs", (_request, response) =>
-  success(response, admin.auditLogs),
-);
+router.get("/audit-logs", async (_request, response) => {
+  try {
+    return success(response, await repository.listAuditLogs());
+  } catch {
+    return unavailable(response);
+  }
+});
+
 module.exports = { administrationRouter: router };

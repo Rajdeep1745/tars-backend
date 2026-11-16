@@ -10,12 +10,24 @@ function request(url) {
       setHeader() {},
       getHeader() {},
       removeHeader() {},
-      status(code) { this.statusCode = code; return this; },
-      json(body) { resolve({ status: this.statusCode, body }); return this; },
-      end() { resolve({ status: this.statusCode }); },
+      status(code) {
+        this.statusCode = code;
+        return this;
+      },
+      json(body) {
+        resolve({ status: this.statusCode, body });
+        return this;
+      },
+      end() {
+        resolve({ status: this.statusCode });
+      },
     };
 
-    app.handle({ method: "GET", url, originalUrl: url, headers: {} }, response, reject);
+    app.handle(
+      { method: "GET", url, originalUrl: url, headers: {} },
+      response,
+      reject,
+    );
   });
 }
 
@@ -24,7 +36,10 @@ describe("API base path", () => {
     const response = await request("/api/health");
 
     expect(response.status).toBe(200);
-    expect(response.body.data).toMatchObject({ service: "tars-api", status: "ok" });
+    expect(response.body.data).toMatchObject({
+      service: "tars-api",
+      status: "ok",
+    });
   });
 
   it("does not retain the legacy versioned API path", async () => {

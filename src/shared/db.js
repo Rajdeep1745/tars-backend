@@ -19,8 +19,12 @@ async function transaction(work) {
   }
 }
 
+function requireDatabase() {
+  if (!pool) throw new Error("DATABASE_URL is not configured.");
+  return pool;
+}
+
 module.exports = {
-  pool,
-  isDatabaseConfigured: () => Boolean(pool),
+  requireDatabase,
   transaction,
 };

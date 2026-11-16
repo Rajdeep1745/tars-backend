@@ -2,13 +2,13 @@ const express = require("express");
 const { z } = require("zod");
 const { success, failure } = require("../../shared/http");
 const { authenticate, allowRoles } = require("../auth/auth.middleware");
-const service = require("./owner.service");
 const repository = require("./owner.repository");
 
 const router = express.Router();
 router.use(authenticate, allowRoles("vehicle_owner"));
-const page = z.coerce.number().int().min(1).default(1);
-const limit = z.coerce.number().int().min(1).max(50).default(20);
+const pageSchema = z.coerce.number().int().min(1).default(1);
+const limitSchema = z.coerce.number().int().min(1).max(50).default(20);
+
 function ownerId(request) {
   return request.session.userId;
 }
@@ -21,8 +21,13 @@ function invalid(response, result) {
     result.error.flatten().fieldErrors,
   );
 }
+function unavailable(response, message) {
+  return failure(response, 503, "DATABASE_UNAVAILABLE", message);
+}
 function paged(response, items, query) {
-  const parsed = z.object({ page, limit }).safeParse(query);
+  const parsed = z
+    .object({ page: pageSchema, limit: limitSchema })
+    .safeParse(query);
   if (!parsed.success) return invalid(response, parsed);
   const start = (parsed.data.page - 1) * parsed.data.limit;
   return success(response, items.slice(start, start + parsed.data.limit), {
@@ -34,163 +39,159 @@ function paged(response, items, query) {
 
 router.get("/dashboard", async (request, response) => {
   try {
-    return success(
-      response,
-      repository.isDatabaseConfigured()
-        ? await repository.ownerDashboard(ownerId(request))
-        : service.dashboard(ownerId(request), request.query.vehicleId),
-    );
+    return success(response, await repository.ownerDashboard(ownerId(request)));
   } catch {
-    return failure(
+    return unavailable(
       response,
-      503,
-      "DATABASE_UNAVAILABLE",
       "Your vehicle records are temporarily unavailable.",
     );
   }
 });
 router.get("/vehicles", async (request, response) => {
   try {
-    const dashboard = repository.isDatabaseConfigured()
-      ? await repository.ownerDashboard(ownerId(request))
-      : null;
     return success(
       response,
-      dashboard ? dashboard.vehicles : service.ownerVehicles(ownerId(request)),
+      (await repository.ownerDashboard(ownerId(request))).vehicles,
     );
   } catch {
-    return failure(
+    return unavailable(
       response,
-      503,
-      "DATABASE_UNAVAILABLE",
       "Your vehicle records are temporarily unavailable.",
     );
   }
 });
-router.get("/profile", (request, response) =>
-  success(response, {
-    name: request.session.name,
-    mobile: "9876543210",
-    licenceNumber: "KA01 20210001234",
-  }),
-);
+router.get("/profile", async (request, response) => {
+  try {
+    const profile = await repository.ownerProfile(ownerId(request));
+    return profile
+      ? success(response, profile)
+      : failure(
+          response,
+          404,
+          "OWNER_NOT_FOUND",
+          "Owner profile was not found.",
+        );
+  } catch {
+    return unavailable(response, "Your profile is temporarily unavailable.");
+  }
+});
 router.get("/challans", async (request, response) => {
   try {
-    if (repository.isDatabaseConfigured())
-      return success(response, await repository.listChallans(ownerId(request)));
-    const vehicleId = request.query.vehicleId;
-    if (vehicleId && !service.ownVehicle(ownerId(request), vehicleId))
+    let items = await repository.listChallans(ownerId(request));
+    if (request.query.vehicleId)
+      items = items.filter(
+        (item) => item.vehicleId === request.query.vehicleId,
+      );
+    return paged(response, items, request.query);
+  } catch {
+    return unavailable(response, "Your challans are temporarily unavailable.");
+  }
+});
+router.get("/challans/:id", async (request, response) => {
+  try {
+    const challan = await repository.getChallan(
+      ownerId(request),
+      request.params.id,
+    );
+    return challan
+      ? success(response, challan)
+      : failure(
+          response,
+          404,
+          "CHALLAN_NOT_FOUND",
+          "Challan record was not found.",
+        );
+  } catch {
+    return unavailable(response, "Your challans are temporarily unavailable.");
+  }
+});
+router.get("/vehicles/:id/history", async (request, response) => {
+  try {
+    const items = await repository.listVehicleHistory(
+      ownerId(request),
+      request.params.id,
+    );
+    return items
+      ? paged(response, items, request.query)
+      : failure(
+          response,
+          404,
+          "VEHICLE_NOT_FOUND",
+          "Vehicle record was not found.",
+        );
+  } catch {
+    return unavailable(response, "Vehicle history is temporarily unavailable.");
+  }
+});
+router.post("/challans/:id/payment-intents", async (request, response) => {
+  try {
+    const result = await repository.startPayment(
+      ownerId(request),
+      request.params.id,
+    );
+    if (result.error === "CHALLAN_NOT_FOUND")
       return failure(
         response,
         404,
-        "VEHICLE_NOT_FOUND",
-        "Vehicle record was not found.",
+        result.error,
+        "Challan record was not found.",
       );
+    if (result.error)
+      return failure(
+        response,
+        409,
+        result.error,
+        "This challan has already been paid.",
+      );
+    return success(response, { ...result.payment, reused: result.reused });
+  } catch {
+    return unavailable(response, "The payment request could not be saved.");
+  }
+});
+router.get("/payments", async (request, response) => {
+  try {
     return paged(
       response,
-      service.list(
-        ownerId(request),
-        service.state.challans,
-        (item) => !vehicleId || item.vehicleId === vehicleId,
-      ),
+      await repository.listPayments(ownerId(request)),
       request.query,
     );
   } catch {
-    return failure(
-      response,
-      503,
-      "DATABASE_UNAVAILABLE",
-      "Your challans are temporarily unavailable.",
-    );
+    return unavailable(response, "Your payments are temporarily unavailable.");
   }
 });
-router.get("/challans/:id", (request, response) => {
-  const challan = service.ownChallan(ownerId(request), request.params.id);
-  return challan
-    ? success(response, challan)
-    : failure(
-        response,
-        404,
-        "CHALLAN_NOT_FOUND",
-        "Challan record was not found.",
-      );
-});
-router.get("/vehicles/:id/history", (request, response) => {
-  if (!service.ownVehicle(ownerId(request), request.params.id))
-    return failure(
-      response,
-      404,
-      "VEHICLE_NOT_FOUND",
-      "Vehicle record was not found.",
-    );
-  return paged(
-    response,
-    service.list(
+router.get("/payments/:id", async (request, response) => {
+  try {
+    const payment = await repository.getPayment(
       ownerId(request),
-      service.state.challans,
-      (item) => item.vehicleId === request.params.id,
-    ),
-    request.query,
-  );
-});
-router.post("/challans/:id/payment-intents", (request, response) => {
-  const result = service.startPayment(ownerId(request), request.params.id);
-  if (result.error === "CHALLAN_NOT_FOUND")
-    return failure(
-      response,
-      404,
-      result.error,
-      "Challan record was not found.",
+      request.params.id,
     );
-  if (result.error)
-    return failure(
-      response,
-      409,
-      result.error,
-      "This challan has already been paid.",
-    );
-  return success(response, { ...result.payment, reused: result.reused });
-});
-router.get("/payments", (request, response) =>
-  paged(
-    response,
-    service.list(ownerId(request), service.state.payments),
-    request.query,
-  ),
-);
-router.get("/payments/:id", (request, response) => {
-  const payment = service.ownPayment(ownerId(request), request.params.id);
-  return payment
-    ? success(response, payment)
-    : failure(
-        response,
-        404,
-        "PAYMENT_NOT_FOUND",
-        "Payment record was not found.",
-      );
+    return payment
+      ? success(response, payment)
+      : failure(
+          response,
+          404,
+          "PAYMENT_NOT_FOUND",
+          "Payment record was not found.",
+        );
+  } catch {
+    return unavailable(response, "Your payments are temporarily unavailable.");
+  }
 });
 router.get("/appeals", async (request, response) => {
   try {
-    return repository.isDatabaseConfigured()
-      ? success(response, await repository.listAppeals(ownerId(request)))
-      : paged(
-          response,
-          service.list(ownerId(request), service.state.appeals),
-          request.query,
-        );
-  } catch {
-    return failure(
+    return paged(
       response,
-      503,
-      "DATABASE_UNAVAILABLE",
-      "Your appeals are temporarily unavailable.",
+      await repository.listAppeals(ownerId(request)),
+      request.query,
     );
+  } catch {
+    return unavailable(response, "Your appeals are temporarily unavailable.");
   }
 });
 router.post("/appeals", async (request, response) => {
   const parsed = z
     .object({
-      challanId: z.string().min(1),
+      challanId: z.string().uuid(),
       reason: z.string().trim().min(20).max(2000),
       evidence: z
         .array(
@@ -209,9 +210,7 @@ router.post("/appeals", async (request, response) => {
     .safeParse(request.body);
   if (!parsed.success) return invalid(response, parsed);
   try {
-    const result = repository.isDatabaseConfigured()
-      ? await repository.createAppeal(ownerId(request), parsed.data)
-      : service.createAppeal(ownerId(request), parsed.data);
+    const result = await repository.createAppeal(ownerId(request), parsed.data);
     if (result.error === "CHALLAN_NOT_FOUND")
       return failure(
         response,
@@ -228,42 +227,50 @@ router.post("/appeals", async (request, response) => {
       );
     return success(response, result.appeal);
   } catch {
-    return failure(
+    return unavailable(response, "Your appeal could not be saved.");
+  }
+});
+router.get("/notifications", async (request, response) => {
+  try {
+    return paged(
       response,
-      503,
-      "DATABASE_UNAVAILABLE",
-      "Your appeal could not be saved.",
+      await repository.listNotifications(ownerId(request)),
+      request.query,
+    );
+  } catch {
+    return unavailable(
+      response,
+      "Your notifications are temporarily unavailable.",
     );
   }
 });
-router.get("/notifications", (request, response) =>
-  paged(
-    response,
-    service.list(ownerId(request), service.state.notifications),
-    request.query,
-  ),
-);
-router.patch("/notifications/:id/read", (request, response) => {
-  const notification = service.ownNotification(
-    ownerId(request),
-    request.params.id,
-  );
-  if (!notification)
-    return failure(
-      response,
-      404,
-      "NOTIFICATION_NOT_FOUND",
-      "Notification record was not found.",
+router.patch("/notifications/:id/read", async (request, response) => {
+  try {
+    const item = await repository.markNotificationRead(
+      ownerId(request),
+      request.params.id,
     );
-  notification.read = true;
-  return success(response, notification);
+    return item
+      ? success(response, item)
+      : failure(
+          response,
+          404,
+          "NOTIFICATION_NOT_FOUND",
+          "Notification record was not found.",
+        );
+  } catch {
+    return unavailable(response, "The notification could not be updated.");
+  }
 });
-router.post("/notifications/read-all", (request, response) => {
-  service
-    .list(ownerId(request), service.state.notifications)
-    .forEach((item) => {
-      item.read = true;
-    });
-  return success(response, { markedRead: true });
+router.post("/notifications/read-all", async (request, response) => {
+  try {
+    return success(
+      response,
+      await repository.markAllNotificationsRead(ownerId(request)),
+    );
+  } catch {
+    return unavailable(response, "Notifications could not be updated.");
+  }
 });
+
 module.exports = { ownerRouter: router };

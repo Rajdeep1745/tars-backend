@@ -1,18 +1,12 @@
 const express = require("express");
+const crypto = require("crypto");
 const { z } = require("zod");
 const { success, failure } = require("../../shared/http");
-const {
-  owner,
-  verifyStaffCredentials,
-  makeSession,
-  publicSession,
-  startOwnerChallenge,
-  verifyOwnerChallenge,
-} = require("./auth.service");
+const { makeSession, publicSession } = require("./auth.service");
 const { authenticate } = require("./auth.middleware");
 const staffRepository = require("./staff.repository");
 const ownerRepository = require("../owner/owner.repository");
-const admin = require("../administration/administration.service");
+const authRepository = require("./auth.repository");
 
 const router = express.Router();
 const cookieOptions = {
@@ -45,9 +39,7 @@ router.post("/staff/login", async (request, response) => {
   if (!body) return;
   let user;
   try {
-    user = staffRepository.isDatabaseConfigured()
-      ? await staffRepository.authenticate(body.email, body.password)
-      : verifyStaffCredentials(body.email, body.password);
+    user = await staffRepository.authenticate(body.email, body.password);
   } catch {
     return failure(
       response,
@@ -63,8 +55,6 @@ router.post("/staff/login", async (request, response) => {
       "INVALID_CREDENTIALS",
       "The email or password is incorrect.",
     );
-  if (staffRepository.isDatabaseConfigured() && user.role === "area_manager")
-    admin.hydrateManager(user);
   const token = makeSession({
     userId: user.id,
     name: user.name,
@@ -100,38 +90,39 @@ router.post("/owner/start", async (request, response) => {
     response,
   );
   if (!body) return;
-  let verifiedOwner = owner;
-  if (ownerRepository.isDatabaseConfigured()) {
-    try {
-      verifiedOwner = await ownerRepository.findOwnerByIdentity(
-        body.mobile,
-        body.licenceNumber,
-      );
-    } catch {
+  try {
+    const verifiedOwner = await ownerRepository.findOwnerByIdentity(
+      body.mobile,
+      body.licenceNumber,
+    );
+    if (!verifiedOwner)
       return failure(
         response,
-        503,
-        "DATABASE_UNAVAILABLE",
-        "The owner account service is temporarily unavailable.",
+        401,
+        "IDENTITY_NOT_VERIFIED",
+        "We could not verify those details. Please check them and try again.",
       );
-    }
-  }
-  const challenge = startOwnerChallenge(body, verifiedOwner);
-  if (!challenge)
+    const code = String(crypto.randomInt(100000, 1000000));
+    const challenge = await authRepository.createOwnerChallenge(
+      verifiedOwner,
+      code,
+    );
+    return success(response, {
+      ...challenge,
+      delivery: "SMS",
+      demoCode: process.env.NODE_ENV !== "production" ? code : undefined,
+    });
+  } catch {
     return failure(
       response,
-      401,
-      "IDENTITY_NOT_VERIFIED",
-      "We could not verify those details. Please check them and try again.",
+      503,
+      "DATABASE_UNAVAILABLE",
+      "The owner account service is temporarily unavailable.",
     );
-  return success(response, {
-    ...challenge,
-    delivery: "SMS",
-    demoCode: process.env.NODE_ENV !== "production" ? "482913" : undefined,
-  });
+  }
 });
 
-router.post("/owner/verify-otp", (request, response) => {
+router.post("/owner/verify-otp", async (request, response) => {
   const body = parse(
     z.object({
       challengeId: z.string().uuid(),
@@ -141,7 +132,20 @@ router.post("/owner/verify-otp", (request, response) => {
     response,
   );
   if (!body) return;
-  const result = verifyOwnerChallenge(body.challengeId, body.otp);
+  let result;
+  try {
+    result = await authRepository.verifyOwnerChallenge(
+      body.challengeId,
+      body.otp,
+    );
+  } catch {
+    return failure(
+      response,
+      503,
+      "DATABASE_UNAVAILABLE",
+      "The verification service is temporarily unavailable.",
+    );
+  }
   if (result.error)
     return failure(
       response,

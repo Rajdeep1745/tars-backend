@@ -6,7 +6,7 @@ const {
   administrationRouter,
 } = require("./modules/administration/administration.routes");
 const { ownerRouter } = require("./modules/owner/owner.routes");
-const ownerService = require("./modules/owner/owner.service");
+const ownerRepository = require("./modules/owner/owner.repository");
 const { managerRouter } = require("./modules/manager/manager.routes");
 const { failure } = require("./shared/http");
 
@@ -55,7 +55,7 @@ app.use("/api/dashboard", dashboardRouter);
 app.use("/api/admin", administrationRouter);
 app.use("/api/manager", managerRouter);
 app.use("/api", ownerRouter);
-app.post("/api/webhooks/payments", (request, response) => {
+app.post("/api/webhooks/payments", async (request, response) => {
   if (
     !process.env.PAYMENT_SIMULATOR_SECRET ||
     request.get("x-payment-signature") !== process.env.PAYMENT_SIMULATOR_SECRET
@@ -80,14 +80,23 @@ app.post("/api/webhooks/payments", (request, response) => {
       "VALIDATION_ERROR",
       "Payment callback payload is invalid.",
     );
-  const result = ownerService.applyPaymentCallback({
-    eventId,
-    paymentId,
-    status,
-  });
-  return result.error
-    ? failure(response, 404, result.error, "Payment record was not found.")
-    : response.json({ data: result });
+  try {
+    const result = await ownerRepository.applyPaymentCallback({
+      eventId,
+      paymentId,
+      status,
+    });
+    return result.error
+      ? failure(response, 404, result.error, "Payment record was not found.")
+      : response.json({ data: result });
+  } catch {
+    return failure(
+      response,
+      503,
+      "DATABASE_UNAVAILABLE",
+      "The payment callback could not be saved.",
+    );
+  }
 });
 app.use((request, response) =>
   failure(

@@ -87,6 +87,150 @@ CREATE INDEX IF NOT EXISTS fine_rules_lookup_idx ON fine_rules(violation_type_id
 CREATE INDEX IF NOT EXISTS area_manager_assignment_active_idx ON area_manager_assignments(manager_id, active_from DESC);
 CREATE INDEX IF NOT EXISTS audit_logs_actor_created_idx ON audit_logs(actor_id, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS owners (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID UNIQUE REFERENCES users(id),
+  mobile TEXT UNIQUE NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS vehicles (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  registration_number TEXT UNIQUE NOT NULL,
+  make TEXT NOT NULL,
+  model TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS owner_vehicles (
+  owner_id UUID NOT NULL REFERENCES owners(id),
+  vehicle_id UUID NOT NULL REFERENCES vehicles(id),
+  approved_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (owner_id, vehicle_id)
+);
+CREATE TABLE IF NOT EXISTS driver_licences (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_id UUID NOT NULL REFERENCES owners(id),
+  licence_number TEXT UNIQUE NOT NULL,
+  expires_at DATE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS challans (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  challan_number TEXT UNIQUE NOT NULL,
+  vehicle_id UUID NOT NULL REFERENCES vehicles(id),
+  area_id UUID REFERENCES areas(id),
+  issued_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  total_amount NUMERIC(12,2) NOT NULL CHECK (total_amount >= 0),
+  payment_status TEXT NOT NULL DEFAULT 'unpaid',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS challan_violations (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  challan_id UUID NOT NULL REFERENCES challans(id),
+  violation_type_id UUID REFERENCES violation_types(id),
+  fine_snapshot NUMERIC(12,2) NOT NULL CHECK (fine_snapshot >= 0),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS evidence_files (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  challan_id UUID REFERENCES challans(id),
+  file_name TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  storage_key TEXT NOT NULL UNIQUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS payments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  challan_id UUID NOT NULL REFERENCES challans(id),
+  provider_reference TEXT UNIQUE NOT NULL,
+  amount NUMERIC(12,2) NOT NULL CHECK (amount > 0),
+  status TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS payment_events (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  payment_id UUID NOT NULL REFERENCES payments(id),
+  provider_event_id TEXT UNIQUE NOT NULL,
+  status TEXT NOT NULL,
+  received_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS appeals (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  appeal_reference TEXT UNIQUE NOT NULL,
+  owner_id UUID NOT NULL REFERENCES owners(id),
+  challan_id UUID NOT NULL REFERENCES challans(id),
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'submitted',
+  submitted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS appeal_status_history (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  appeal_id UUID NOT NULL REFERENCES appeals(id),
+  status TEXT NOT NULL,
+  note TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS appeal_evidence (
+  appeal_id UUID NOT NULL REFERENCES appeals(id),
+  evidence_file_id UUID NOT NULL REFERENCES evidence_files(id),
+  PRIMARY KEY (appeal_id, evidence_file_id)
+);
+CREATE TABLE IF NOT EXISTS notifications (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_id UUID NOT NULL REFERENCES owners(id),
+  title TEXT NOT NULL,
+  message TEXT NOT NULL,
+  type TEXT NOT NULL,
+  reference TEXT,
+  read_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  notification_id UUID NOT NULL REFERENCES notifications(id),
+  channel TEXT NOT NULL,
+  status TEXT NOT NULL,
+  attempt_count SMALLINT NOT NULL DEFAULT 0,
+  delivered_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'otp_challenges_owner_fk'
+  ) THEN
+    ALTER TABLE otp_challenges
+      ADD CONSTRAINT otp_challenges_owner_fk
+      FOREIGN KEY (owner_id) REFERENCES owners(id);
+  END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS officer_area_assignments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  officer_id UUID NOT NULL REFERENCES users(id),
+  area_id UUID NOT NULL REFERENCES areas(id),
+  manager_id UUID NOT NULL REFERENCES users(id),
+  active_from DATE NOT NULL,
+  active_to DATE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE challans ADD COLUMN IF NOT EXISTS officer_id UUID REFERENCES users(id);
+ALTER TABLE challans ADD COLUMN IF NOT EXISTS location TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS officer_assignment_active_idx ON officer_area_assignments(officer_id) WHERE active_to IS NULL;
+CREATE INDEX IF NOT EXISTS officer_assignment_area_idx ON officer_area_assignments(area_id, active_from DESC) WHERE active_to IS NULL;
+CREATE INDEX IF NOT EXISTS otp_challenges_active_idx ON otp_challenges(id, expires_at) WHERE consumed_at IS NULL;
+CREATE INDEX IF NOT EXISTS challans_vehicle_issued_idx ON challans(vehicle_id, issued_at DESC);
+CREATE INDEX IF NOT EXISTS payments_challan_status_idx ON payments(challan_id, status);
+CREATE INDEX IF NOT EXISTS appeals_owner_submitted_idx ON appeals(owner_id, submitted_at DESC);
+CREATE INDEX IF NOT EXISTS notifications_owner_created_idx ON notifications(owner_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS area_manager_single_active_idx ON area_manager_assignments(manager_id) WHERE active_to IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS appeal_single_active_idx ON appeals(challan_id) WHERE status NOT IN ('withdrawn', 'resolved', 'approved', 'rejected');
+
 INSERT INTO roles (code, name) VALUES
   ('system_admin', 'System Administrator'),
   ('area_manager', 'Area Manager'),

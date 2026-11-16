@@ -1,8 +1,7 @@
-const { pool, transaction, isDatabaseConfigured } = require("../../shared/db");
+const { requireDatabase, transaction } = require("../../shared/db");
 
 async function authenticate(email, password) {
-  if (!pool) return null;
-  const { rows } = await pool.query(
+  const { rows } = await requireDatabase().query(
     `SELECT u.id, u.display_name AS name, u.email, u.is_active, r.code AS role,
             area.name AS area
        FROM users u
@@ -26,7 +25,7 @@ async function authenticate(email, password) {
 }
 
 async function listManagers() {
-  const { rows } = await pool.query(
+  const { rows } = await requireDatabase().query(
     `SELECT u.id, u.display_name AS name, u.email, u.is_active AS "isActive", a.id AS "areaId", COALESCE(a.name, 'Unassigned') AS area
        FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id AND r.code='area_manager'
        LEFT JOIN LATERAL (SELECT areas.id, areas.name FROM area_manager_assignments ama JOIN areas ON areas.id=ama.area_id WHERE ama.manager_id=u.id AND ama.active_to IS NULL ORDER BY ama.active_from DESC LIMIT 1) a ON true
@@ -36,15 +35,14 @@ async function listManagers() {
 }
 
 async function listAreas() {
-  const { rows } = await pool.query(
+  const { rows } = await requireDatabase().query(
     'SELECT id, name, is_active AS "isActive" FROM areas ORDER BY name',
   );
   return rows;
 }
 
 async function findManagerScope(userId) {
-  if (!pool) return null;
-  const { rows } = await pool.query(
+  const { rows } = await requireDatabase().query(
     `SELECT u.id, u.display_name AS name, u.email, u.is_active, r.code AS role, a.name AS area
        FROM users u JOIN user_roles ur ON ur.user_id=u.id
        JOIN roles r ON r.id=ur.role_id AND r.code='area_manager'
@@ -93,7 +91,6 @@ async function createManager({ name, email, password, areaId }, actorId) {
 }
 
 module.exports = {
-  isDatabaseConfigured,
   authenticate,
   findManagerScope,
   listManagers,

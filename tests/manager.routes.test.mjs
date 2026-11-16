@@ -10,13 +10,29 @@ function request(url, cookie, method = "GET") {
     const headers = {};
     const response = {
       statusCode: 200,
-      setHeader(name, value) { headers[name.toLowerCase()] = value; },
-      getHeader(name) { return headers[name.toLowerCase()]; },
+      setHeader(name, value) {
+        headers[name.toLowerCase()] = value;
+      },
+      getHeader(name) {
+        return headers[name.toLowerCase()];
+      },
       removeHeader() {},
-      status(code) { this.statusCode = code; return this; },
-      json(body) { resolve({ status: this.statusCode, body, headers }); return this; },
-      sendStatus(code) { this.statusCode = code; resolve({ status: this.statusCode, headers }); return this; },
-      end() { resolve({ status: this.statusCode, headers }); },
+      status(code) {
+        this.statusCode = code;
+        return this;
+      },
+      json(body) {
+        resolve({ status: this.statusCode, body, headers });
+        return this;
+      },
+      sendStatus(code) {
+        this.statusCode = code;
+        resolve({ status: this.statusCode, headers });
+        return this;
+      },
+      end() {
+        resolve({ status: this.statusCode, headers });
+      },
     };
     app.handle(
       { method, url, originalUrl: url, headers: cookie ? { cookie } : {} },
@@ -27,21 +43,28 @@ function request(url, cookie, method = "GET") {
 }
 
 describe("area manager protected routes", () => {
-  it("keeps an authenticated, assigned manager on the dashboard", async () => {
+  it("does not fall back to demo manager data when PostgreSQL is unavailable", async () => {
     const token = makeSession({
       userId: "usr-manager-001",
       name: "Vikram Menon",
       role: "area_manager",
       kind: "staff",
     });
-    const response = await request("/api/manager/overview", `tars_session=${token}`);
+    const response = await request(
+      "/api/manager/overview",
+      `tars_session=${token}`,
+    );
 
-    expect(response.status).toBe(200);
-    expect(response.body.data.manager).toMatchObject({ name: "Vikram Menon", area: "Bengaluru Central" });
+    expect(response.status).toBe(503);
+    expect(response.body.error.code).toBe("DATABASE_UNAVAILABLE");
   });
 
   it("allows the browser PATCH preflight needed to save an appeal decision", async () => {
-    const response = await request("/api/manager/appeals/appeal-1/status", undefined, "OPTIONS");
+    const response = await request(
+      "/api/manager/appeals/appeal-1/status",
+      undefined,
+      "OPTIONS",
+    );
 
     expect(response.status).toBe(204);
     expect(response.headers["access-control-allow-methods"]).toContain("PATCH");
