@@ -37,6 +37,21 @@ function request(url, cookie) {
 }
 
 describe("owner protected routes", () => {
+  it("does not allow a vehicle owner to access the area-manager dashboard", async () => {
+    const token = makeSession({
+      userId: "owner-1",
+      name: "Owner",
+      role: "vehicle_owner",
+      kind: "owner",
+    });
+    const response = await request(
+      "/api/manager/overview",
+      `tars_session=${token}`,
+    );
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe("FORBIDDEN");
+  });
+
   it("rejects anonymous owner data access", async () => {
     const response = await request("/api/challans");
     expect(response.status).toBe(401);

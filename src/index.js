@@ -1,3 +1,4 @@
+require("dotenv").config({ quiet: true });
 const { app } = require("./app");
 const { requireDatabase } = require("./shared/db");
 

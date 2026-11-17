@@ -43,6 +43,22 @@ function request(url, cookie, method = "GET") {
 }
 
 describe("area manager protected routes", () => {
+  it("does not allow an area manager to access the administrator dashboard", async () => {
+    const token = makeSession({
+      userId: "usr-manager-001",
+      name: "Vikram Menon",
+      role: "area_manager",
+      kind: "staff",
+    });
+    const response = await request(
+      "/api/admin/overview",
+      `tars_session=${token}`,
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe("FORBIDDEN");
+  });
+
   it("does not fall back to demo manager data when PostgreSQL is unavailable", async () => {
     const token = makeSession({
       userId: "usr-manager-001",

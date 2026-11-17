@@ -8,11 +8,13 @@ const {
 const { ownerRouter } = require("./modules/owner/owner.routes");
 const ownerRepository = require("./modules/owner/owner.repository");
 const { managerRouter } = require("./modules/manager/manager.routes");
+const { officerRouter } = require("./modules/officer/officer.routes");
 const { failure } = require("./shared/http");
 
 const app = express();
 
-app.use(express.json());
+// Appeal evidence is sent as base64 JSON and is capped again at the route.
+app.use(express.json({ limit: "25mb" }));
 app.use((request, response, next) => {
   response.setHeader(
     "Access-Control-Allow-Origin",
@@ -31,6 +33,8 @@ app.use((request, response, next) => {
   next();
 });
 
+// The active API base is /api. Keep the former versioned path from falling
+// through to the owner router, which would incorrectly return 401 instead of 404.
 app.use("/api/v1", (request, response) =>
   failure(
     response,
@@ -54,6 +58,7 @@ app.use("/api/auth", authRouter);
 app.use("/api/dashboard", dashboardRouter);
 app.use("/api/admin", administrationRouter);
 app.use("/api/manager", managerRouter);
+app.use("/api/officer", officerRouter);
 app.use("/api", ownerRouter);
 app.post("/api/webhooks/payments", async (request, response) => {
   if (

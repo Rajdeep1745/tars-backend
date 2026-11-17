@@ -1,5 +1,7 @@
 -- Run this file in pgAdmin Query Tool after creating and connecting to a database named tars.
 -- In pgAdmin: Databases > Create > Database > Name: tars, then open Query Tool for tars.
+-- This is an idempotent consolidated schema for the current application.
+-- It does not load the optional development demo data from db/seeds.
 
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
@@ -230,6 +232,50 @@ CREATE INDEX IF NOT EXISTS appeals_owner_submitted_idx ON appeals(owner_id, subm
 CREATE INDEX IF NOT EXISTS notifications_owner_created_idx ON notifications(owner_id, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS area_manager_single_active_idx ON area_manager_assignments(manager_id) WHERE active_to IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS appeal_single_active_idx ON appeals(challan_id) WHERE status NOT IN ('withdrawn', 'resolved', 'approved', 'rejected');
+
+-- Persisted evidence is used by owner appeals and police-officer challan issuance.
+ALTER TABLE evidence_files ADD COLUMN IF NOT EXISTS content BYTEA;
+ALTER TABLE evidence_files ADD COLUMN IF NOT EXISTS byte_size INTEGER;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'evidence_files_byte_size_check'
+  ) THEN
+    ALTER TABLE evidence_files
+      ADD CONSTRAINT evidence_files_byte_size_check
+      CHECK (byte_size IS NULL OR byte_size > 0);
+  END IF;
+END $$;
+
+-- An owner can submit only one appeal for a challan, including after rejection.
+-- Resolve historical duplicate appeals before adding this index to an existing database.
+CREATE UNIQUE INDEX IF NOT EXISTS appeal_single_per_challan_idx ON appeals(challan_id);
+
+-- Police officer document-review and enforcement records.
+CREATE TABLE IF NOT EXISTS vehicle_documents (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  vehicle_id UUID NOT NULL REFERENCES vehicles(id),
+  document_type TEXT NOT NULL CHECK (document_type IN ('registration_certificate', 'insurance', 'pollution_certificate')),
+  document_number TEXT,
+  valid_until DATE,
+  status TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('available', 'expired', 'unavailable')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (vehicle_id, document_type)
+);
+CREATE TABLE IF NOT EXISTS document_verifications (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  vehicle_id UUID NOT NULL REFERENCES vehicles(id),
+  officer_id UUID NOT NULL REFERENCES users(id),
+  area_id UUID NOT NULL REFERENCES areas(id),
+  document_type TEXT NOT NULL,
+  outcome TEXT NOT NULL CHECK (outcome IN ('verified', 'issue_found', 'not_available')),
+  note TEXT,
+  verified_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS vehicle_documents_vehicle_idx ON vehicle_documents(vehicle_id);
+CREATE INDEX IF NOT EXISTS document_verifications_vehicle_idx ON document_verifications(vehicle_id, verified_at DESC);
+CREATE INDEX IF NOT EXISTS challans_officer_issued_idx ON challans(officer_id, issued_at DESC);
 
 INSERT INTO roles (code, name) VALUES
   ('system_admin', 'System Administrator'),

@@ -4,6 +4,22 @@ function normaliseLicence(value) {
   return String(value).replace(/\s/g, "").toUpperCase();
 }
 
+function isAllowedEvidenceType(type) {
+  return type === "application/pdf" || type === "image/png" || type.startsWith("video/");
+}
+
+function isValidEvidenceData(data, expectedSize) {
+  return (
+    /^[A-Za-z0-9+/]*={0,2}$/.test(data) &&
+    data.length % 4 === 0 &&
+    Buffer.from(data, "base64").length === expectedSize
+  );
+}
+
+function canCreateAppeal(existingAppealCount) {
+  return existingAppealCount === 0;
+}
+
 async function findOwnerByIdentity(mobile, licenceNumber) {
   const { rows } = await requireDatabase().query(
     `SELECT o.id, u.display_name AS name, o.mobile, dl.licence_number AS licence
@@ -26,7 +42,11 @@ async function ownerDashboard(ownerId) {
       [ownerId],
     ),
     pool.query(
-      `SELECT c.id, c.vehicle_id AS "vehicleId", c.challan_number AS number, c.issued_at AS "issuedAt", 'Bengaluru' AS location, c.total_amount::text AS total, c.payment_status AS "paymentStatus", '[]'::json AS violations FROM challans c JOIN owner_vehicles ov ON ov.vehicle_id=c.vehicle_id WHERE ov.owner_id=$1 ORDER BY c.issued_at DESC`,
+      `SELECT c.id, c.vehicle_id AS "vehicleId", c.challan_number AS number, c.issued_at AS "issuedAt", 'Bengaluru' AS location, c.total_amount::text AS total, c.payment_status AS "paymentStatus", '[]'::json AS violations
+         FROM challans c JOIN owner_vehicles ov ON ov.vehicle_id=c.vehicle_id
+        WHERE ov.owner_id=$1
+          AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
+        ORDER BY c.issued_at DESC`,
       [ownerId],
     ),
     pool.query(
@@ -53,37 +73,61 @@ async function ownerDashboard(ownerId) {
   };
 }
 
-async function listChallans(ownerId) {
-  return (await ownerDashboard(ownerId)).challans;
+async function listChallans(ownerId, paymentStatus) {
+  const challans = (await ownerDashboard(ownerId)).challans;
+  return filterChallansByPaymentStatus(challans, paymentStatus);
+}
+
+function filterChallansByPaymentStatus(challans, paymentStatus) {
+  if (paymentStatus === "pending")
+    return challans.filter((challan) => challan.paymentStatus !== "paid");
+  return paymentStatus
+    ? challans.filter((challan) => challan.paymentStatus === paymentStatus)
+    : challans;
 }
 
 async function listAppeals(ownerId) {
   const { rows } = await requireDatabase().query(
-    `SELECT a.id, a.challan_id AS "challanId", a.appeal_reference AS reference, a.reason, a.status, a.submitted_at AS "submittedAt",
+    `SELECT a.id, a.challan_id AS "challanId", c.challan_number AS "challanNumber", a.appeal_reference AS reference, a.reason, a.status, a.submitted_at AS "submittedAt",
        COALESCE((SELECT json_agg(json_build_object('status', h.status, 'note', h.note, 'at', h.created_at) ORDER BY h.created_at) FROM appeal_status_history h WHERE h.appeal_id=a.id), '[]'::json) AS history
-       FROM appeals a WHERE a.owner_id=$1 ORDER BY a.submitted_at DESC`,
+       FROM appeals a JOIN challans c ON c.id=a.challan_id
+      WHERE a.owner_id=$1 ORDER BY a.submitted_at DESC`,
     [ownerId],
   );
   return rows;
 }
 
-async function createAppeal(ownerId, { challanId, reason }) {
+async function createAppeal(ownerId, { challanId, reason, evidence = [] }) {
   return transaction(async (client) => {
     const challan = await client.query(
-      "SELECT c.id FROM challans c JOIN owner_vehicles ov ON ov.vehicle_id=c.vehicle_id WHERE c.id=$1 AND ov.owner_id=$2 FOR SHARE",
+      `SELECT c.id, c.challan_number AS "challanNumber"
+         FROM challans c JOIN owner_vehicles ov ON ov.vehicle_id=c.vehicle_id
+        WHERE c.id=$1 AND ov.owner_id=$2 FOR SHARE`,
       [challanId, ownerId],
     );
     if (!challan.rowCount) return { error: "CHALLAN_NOT_FOUND" };
     const existing = await client.query(
-      "SELECT id FROM appeals WHERE challan_id=$1 AND status NOT IN ('withdrawn','resolved','approved','rejected')",
+      "SELECT id FROM appeals WHERE challan_id=$1",
       [challanId],
     );
-    if (existing.rowCount) return { error: "APPEAL_EXISTS" };
+    if (!canCreateAppeal(existing.rowCount)) return { error: "APPEAL_EXISTS" };
     const inserted = await client.query(
       "INSERT INTO appeals (appeal_reference, owner_id, challan_id, reason, status) VALUES ('APL-' || to_char(CURRENT_DATE, 'YYYY') || '-' || lpad((SELECT (count(*) + 1)::text FROM appeals), 6, '0'), $1, $2, $3, 'submitted') RETURNING id, challan_id AS \"challanId\", appeal_reference AS reference, reason, status, submitted_at AS \"submittedAt\"",
       [ownerId, challanId, reason],
     );
-    const appeal = inserted.rows[0];
+    const appeal = { ...inserted.rows[0], challanNumber: challan.rows[0].challanNumber };
+    for (const file of evidence) {
+      const stored = await client.query(
+        `INSERT INTO evidence_files (file_name,mime_type,storage_key,content,byte_size)
+         VALUES ($1,$2,'appeals/' || gen_random_uuid()::text,decode($3,'base64'),$4)
+         RETURNING id`,
+        [file.name, file.type, file.data, file.size],
+      );
+      await client.query(
+        "INSERT INTO appeal_evidence (appeal_id,evidence_file_id) VALUES ($1,$2)",
+        [appeal.id, stored.rows[0].id],
+      );
+    }
     await client.query(
       "INSERT INTO appeal_status_history (appeal_id, status, note) VALUES ($1, 'submitted', 'Appeal received')",
       [appeal.id],
@@ -113,12 +157,27 @@ async function createAppeal(ownerId, { challanId, reason }) {
 
 async function listManagerAppeals(managerId) {
   const { rows } = await requireDatabase().query(
-    `SELECT ap.id, ap.appeal_reference AS reference, ap.reason, ap.status, ap.submitted_at AS "submittedAt", ap.challan_id AS "challanId"
+    `SELECT ap.id, ap.appeal_reference AS reference, ap.reason, ap.status, ap.submitted_at AS "submittedAt", ap.challan_id AS "challanId",
+            COALESCE((SELECT json_agg(json_build_object('id',e.id,'name',e.file_name,'type',e.mime_type,'size',e.byte_size) ORDER BY e.created_at)
+              FROM appeal_evidence ae JOIN evidence_files e ON e.id=ae.evidence_file_id
+             WHERE ae.appeal_id=ap.id),'[]'::json) AS evidence
        FROM appeals ap JOIN challans c ON c.id=ap.challan_id JOIN area_manager_assignments ama ON ama.area_id=c.area_id AND ama.active_to IS NULL
       WHERE ama.manager_id=$1 ORDER BY ap.submitted_at DESC`,
     [managerId],
   );
   return rows;
+}
+
+async function getManagerAppealEvidence(managerId, appealId, evidenceId) {
+  const { rows } = await requireDatabase().query(
+    `SELECT e.id,e.file_name AS name,e.mime_type AS type,e.content,e.byte_size AS size
+       FROM evidence_files e JOIN appeal_evidence ae ON ae.evidence_file_id=e.id
+       JOIN appeals ap ON ap.id=ae.appeal_id JOIN challans c ON c.id=ap.challan_id
+       JOIN area_manager_assignments ama ON ama.area_id=c.area_id AND ama.active_to IS NULL
+      WHERE ama.manager_id=$1 AND ap.id=$2 AND e.id=$3`,
+    [managerId, appealId, evidenceId],
+  );
+  return rows[0] ?? null;
 }
 
 async function ownerProfile(ownerId) {
@@ -148,7 +207,8 @@ async function getChallan(ownerId, challanId) {
               FROM evidence_files e WHERE e.challan_id=c.id),'[]'::json) AS evidence
        FROM challans c JOIN owner_vehicles ov ON ov.vehicle_id=c.vehicle_id
        LEFT JOIN areas a ON a.id=c.area_id LEFT JOIN users officer ON officer.id=c.officer_id
-      WHERE ov.owner_id=$1 AND c.id=$2`,
+      WHERE ov.owner_id=$1 AND c.id=$2
+        AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')`,
     [ownerId, challanId],
   );
   return rows[0] ?? null;
@@ -163,7 +223,9 @@ async function listVehicleHistory(ownerId, vehicleId) {
   const { rows } = await requireDatabase().query(
     `SELECT c.id,c.vehicle_id AS "vehicleId",c.challan_number AS number,c.issued_at AS "issuedAt",
             COALESCE(c.location,a.name) AS location,c.total_amount::text AS total,c.payment_status AS "paymentStatus"
-       FROM challans c LEFT JOIN areas a ON a.id=c.area_id WHERE c.vehicle_id=$1 ORDER BY c.issued_at DESC`,
+       FROM challans c LEFT JOIN areas a ON a.id=c.area_id WHERE c.vehicle_id=$1
+        AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
+       ORDER BY c.issued_at DESC`,
     [vehicleId],
   );
   return rows;
@@ -174,7 +236,9 @@ async function startPayment(ownerId, challanId) {
     const challanResult = await client.query(
       `SELECT c.id,c.total_amount AS amount,c.payment_status AS status
        FROM challans c JOIN owner_vehicles ov ON ov.vehicle_id=c.vehicle_id
-       WHERE ov.owner_id=$1 AND c.id=$2 FOR UPDATE OF c`,
+       WHERE ov.owner_id=$1 AND c.id=$2
+         AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
+       FOR UPDATE OF c`,
       [ownerId, challanId],
     );
     const challan = challanResult.rows[0];
@@ -330,8 +394,12 @@ async function updateManagerAppeal(managerId, appealId, { status, note }) {
 
 module.exports = {
   findOwnerByIdentity,
+  isAllowedEvidenceType,
+  isValidEvidenceData,
+  canCreateAppeal,
   ownerDashboard,
   listChallans,
+  filterChallansByPaymentStatus,
   ownerProfile,
   getChallan,
   listVehicleHistory,
@@ -345,5 +413,6 @@ module.exports = {
   markNotificationRead,
   markAllNotificationsRead,
   listManagerAppeals,
+  getManagerAppealEvidence,
   updateManagerAppeal,
 };

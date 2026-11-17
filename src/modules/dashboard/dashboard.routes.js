@@ -1,10 +1,10 @@
 const express = require("express");
 const { success, failure } = require("../../shared/http");
-const { requireDatabase } = require("../../shared/db");
 const { authenticate, allowRoles } = require("../auth/auth.middleware");
 const administration = require("../administration/administration.repository");
 const manager = require("../manager/manager.repository");
 const owner = require("../owner/owner.repository");
+const officer = require("../officer/officer.repository");
 
 const router = express.Router();
 
@@ -22,19 +22,9 @@ router.get(
           await manager.overview(request.session.userId),
         );
 
-      const { rows } = await requireDatabase().query(
-        `SELECT users.display_name AS name, areas.name AS area,
-                count(challans.id)::int AS "issuedToday",
-                COALESCE(sum(challans.total_amount),0)::float8 AS "assessedToday"
-           FROM users
-           LEFT JOIN officer_area_assignments assignment ON assignment.officer_id=users.id AND assignment.active_to IS NULL
-           LEFT JOIN areas ON areas.id=assignment.area_id
-           LEFT JOIN challans ON challans.officer_id=users.id AND challans.issued_at::date=CURRENT_DATE
-          WHERE users.id=$1 GROUP BY users.id,areas.name`,
-        [request.session.userId],
-      );
-      return rows[0]
-        ? success(response, rows[0])
+      const result = await officer.overview(request.session.userId);
+      return result
+        ? success(response, result)
         : failure(
             response,
             404,

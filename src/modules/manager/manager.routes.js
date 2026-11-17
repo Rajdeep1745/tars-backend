@@ -76,17 +76,13 @@ router.post("/officers", async (request, response) => {
       name: z.string().min(3),
       email: z.string().email(),
       password: z.string().min(12),
-      areaId: z.string().uuid(),
     }),
     request,
     response,
   );
   if (!body) return;
   try {
-    const officer = await repository.createOfficer(
-      body,
-      request.session.userId,
-    );
+    const officer = await repository.createOfficer(body, request.session.userId);
     return officer
       ? success(response.status(201), officer)
       : failure(
@@ -196,6 +192,25 @@ router.get("/appeals", async (request, response) => {
     );
   } catch {
     return unavailable(response, "Appeals are temporarily unavailable.");
+  }
+});
+router.get("/appeals/:appealId/evidence/:evidenceId", async (request, response) => {
+  if (!(await requireScope(request, response))) return;
+  try {
+    const evidence = await ownerRepository.getManagerAppealEvidence(
+      request.session.userId,
+      request.params.appealId,
+      request.params.evidenceId,
+    );
+    if (!evidence)
+      return failure(response, 404, "EVIDENCE_NOT_FOUND", "Evidence is outside your jurisdiction.");
+    response.setHeader("Content-Type", evidence.type);
+    const safeFileName = String(evidence.name).replace(/[\r\n"]/g, "");
+    response.setHeader("Content-Disposition", `inline; filename="${safeFileName}"`);
+    response.setHeader("X-Content-Type-Options", "nosniff");
+    return response.send(evidence.content);
+  } catch {
+    return unavailable(response, "Evidence is temporarily unavailable.");
   }
 });
 router.patch("/appeals/:id/status", async (request, response) => {

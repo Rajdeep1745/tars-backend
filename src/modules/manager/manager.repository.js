@@ -30,7 +30,7 @@ async function listOfficers(managerId, query = "") {
 async function createOfficer(input, managerId) {
   return transaction(async (client) => {
     const scope = await findScope(managerId, client);
-    if (!scope || scope.id !== input.areaId) return null;
+    if (!scope) return null;
     const role = await client.query(
       "SELECT id FROM roles WHERE code='police_officer' FOR SHARE",
     );
@@ -122,9 +122,19 @@ async function assignOfficer(input, managerId) {
       [input.officerId],
     );
     if (!officer.rowCount) return null;
-    await client.query(
-      "UPDATE officer_area_assignments SET active_to=CURRENT_DATE WHERE officer_id=$1 AND active_to IS NULL",
+    // A manager may assign an unassigned officer, or update an assignment in
+    // their own area. They must never take an officer from another area.
+    const existingAssignment = await client.query(
+      `SELECT area_id AS "areaId" FROM officer_area_assignments
+        WHERE officer_id=$1 AND active_to IS NULL FOR UPDATE`,
       [input.officerId],
+    );
+    if (!canAssignOfficer(existingAssignment.rows[0]?.areaId, scope.id))
+      return null;
+    await client.query(
+      `UPDATE officer_area_assignments SET active_to=CURRENT_DATE
+        WHERE officer_id=$1 AND area_id=$2 AND active_to IS NULL`,
+      [input.officerId, scope.id],
     );
     const { rows } = await client.query(
       `INSERT INTO officer_area_assignments (officer_id,area_id,manager_id,active_from)
@@ -144,6 +154,10 @@ async function assignOfficer(input, managerId) {
   });
 }
 
+function canAssignOfficer(existingAreaId, managerAreaId) {
+  return !existingAreaId || existingAreaId === managerAreaId;
+}
+
 async function reports(managerId, paymentStatus) {
   const pool = requireDatabase();
   const scope = await findScope(managerId, pool);
@@ -158,33 +172,41 @@ async function reports(managerId, paymentStatus) {
     pool.query(
       `SELECT count(*)::int AS challans,
               COALESCE(sum(c.total_amount),0)::float8 AS "finesImposed",
-              COALESCE((SELECT sum(p.amount) FROM payments p JOIN challans paid ON paid.id=p.challan_id WHERE paid.area_id=$1 AND p.status='successful'),0)::float8 AS "finesCollected",
-              COALESCE((SELECT count(*) FROM challan_violations cv JOIN challans violated ON violated.id=cv.challan_id WHERE violated.area_id=$1),0)::int AS "totalViolations",
-              COALESCE((SELECT count(*) FROM payments p JOIN challans pending ON pending.id=p.challan_id WHERE pending.area_id=$1 AND p.status IN ('pending','awaiting_confirmation')),0)::int AS "pendingPayments"
+              COALESCE((SELECT sum(p.amount) FROM payments p JOIN challans paid ON paid.id=p.challan_id WHERE paid.area_id=$1 AND p.status='successful' AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=paid.id AND ap.status='approved')),0)::float8 AS "finesCollected",
+              COALESCE((SELECT count(*) FROM challan_violations cv JOIN challans violated ON violated.id=cv.challan_id WHERE violated.area_id=$1 AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=violated.id AND ap.status='approved')),0)::int AS "totalViolations",
+              COALESCE((SELECT count(*) FROM payments p JOIN challans pending ON pending.id=p.challan_id WHERE pending.area_id=$1 AND p.status IN ('pending','awaiting_confirmation') AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=pending.id AND ap.status='approved')),0)::int AS "pendingPayments"
          FROM challans c
-        WHERE c.area_id=$1 AND ($2::text IS NULL OR c.payment_status=$2)`,
+        WHERE c.area_id=$1 AND ($2::text IS NULL OR c.payment_status=$2)
+          AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')`,
       [scope.id, paymentStatus || null],
     ),
     pool.query(
       `SELECT COALESCE(v.name,'Unclassified') AS label,count(*)::int AS value FROM challan_violations cv
        JOIN challans c ON c.id=cv.challan_id LEFT JOIN violation_types v ON v.id=cv.violation_type_id
-       WHERE c.area_id=$1 GROUP BY v.name ORDER BY value DESC`,
+       WHERE c.area_id=$1 AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
+       GROUP BY v.name ORDER BY value DESC`,
       [scope.id],
     ),
     pool.query(
       `SELECT status AS label,count(*)::int AS value FROM (VALUES ('paid'),('unpaid'),('awaiting_confirmation')) expected(status)
-       LEFT JOIN challans c ON c.payment_status=expected.status AND c.area_id=$1 GROUP BY status ORDER BY status`,
+       LEFT JOIN challans c ON c.payment_status=expected.status AND c.area_id=$1
+         AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
+       GROUP BY status ORDER BY status`,
       [scope.id],
     ),
     pool.query(
       `SELECT u.display_name AS label,count(c.id)::int AS value FROM officer_area_assignments oa JOIN users u ON u.id=oa.officer_id
-       LEFT JOIN challans c ON c.officer_id=u.id AND c.area_id=oa.area_id WHERE oa.area_id=$1 AND oa.active_to IS NULL
+       LEFT JOIN challans c ON c.officer_id=u.id AND c.area_id=oa.area_id
+         AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
+       WHERE oa.area_id=$1 AND oa.active_to IS NULL
        GROUP BY u.id,u.display_name ORDER BY u.display_name`,
       [scope.id],
     ),
     pool.query(
       `SELECT c.id,c.challan_number AS number,c.issued_at AS "issuedAt",c.total_amount::text AS total,c.payment_status AS "paymentStatus"
-       FROM challans c WHERE c.area_id=$1 AND ($2::text IS NULL OR c.payment_status=$2) ORDER BY c.issued_at DESC`,
+       FROM challans c WHERE c.area_id=$1 AND ($2::text IS NULL OR c.payment_status=$2)
+         AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
+       ORDER BY c.issued_at DESC`,
       [scope.id, paymentStatus || null],
     ),
   ]);
@@ -217,6 +239,7 @@ async function overview(managerId) {
     pool.query(
       `SELECT type,label,at FROM (
          SELECT 'challan' AS type,c.challan_number || ' issued' AS label,c.issued_at AS at FROM challans c WHERE c.area_id=$1
+           AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
          UNION ALL
          SELECT 'appeal',ap.appeal_reference || ' ' || replace(ap.status,'_',' '),ap.submitted_at FROM appeals ap JOIN challans c ON c.id=ap.challan_id WHERE c.area_id=$1
        ) activity ORDER BY at DESC LIMIT 8`,
@@ -278,4 +301,5 @@ module.exports = {
   assignOfficer,
   reports,
   overview,
+  canAssignOfficer,
 };

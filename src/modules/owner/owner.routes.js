@@ -8,6 +8,15 @@ const router = express.Router();
 router.use(authenticate, allowRoles("vehicle_owner"));
 const pageSchema = z.coerce.number().int().min(1).default(1);
 const limitSchema = z.coerce.number().int().min(1).max(50).default(20);
+const challanPaymentStatusSchema = z.enum(["pending", "paid"]);
+const MAX_EVIDENCE_BYTES = 15 * 1024 * 1024;
+const evidenceSchema = z.object({
+  name: z.string().min(1).max(120),
+  type: z.string().refine(repository.isAllowedEvidenceType, "Only PDF, PNG and video evidence is allowed."),
+  size: z.number().int().positive().max(MAX_EVIDENCE_BYTES),
+  data: z.string().min(4).max(Math.ceil((MAX_EVIDENCE_BYTES * 4) / 3) + 4),
+});
+
 
 function ownerId(request) {
   return request.session.userId;
@@ -76,8 +85,22 @@ router.get("/profile", async (request, response) => {
   }
 });
 router.get("/challans", async (request, response) => {
+  const status = challanPaymentStatusSchema.safeParse(
+    request.query.paymentStatus,
+  );
+  if (request.query.paymentStatus && !status.success)
+    return failure(
+      response,
+      400,
+      "VALIDATION_ERROR",
+      "Payment status must be pending or paid.",
+      status.error.flatten().fieldErrors,
+    );
   try {
-    let items = await repository.listChallans(ownerId(request));
+    let items = await repository.listChallans(
+      ownerId(request),
+      status.success ? status.data : undefined,
+    );
     if (request.query.vehicleId)
       items = items.filter(
         (item) => item.vehicleId === request.query.vehicleId,
@@ -194,21 +217,19 @@ router.post("/appeals", async (request, response) => {
       challanId: z.string().uuid(),
       reason: z.string().trim().min(20).max(2000),
       evidence: z
-        .array(
-          z.object({
-            name: z.string().min(1).max(120),
-            type: z.enum(["image/jpeg", "image/png", "application/pdf"]),
-            size: z
-              .number()
-              .positive()
-              .max(5 * 1024 * 1024),
-          }),
-        )
+        .array(evidenceSchema)
         .max(5)
         .optional(),
     })
     .safeParse(request.body);
   if (!parsed.success) return invalid(response, parsed);
+  if (
+    parsed.data.evidence?.some(
+      (file) =>
+        !repository.isValidEvidenceData(file.data, file.size),
+    )
+  )
+    return failure(response, 400, "VALIDATION_ERROR", "Evidence file data is invalid.");
   try {
     const result = await repository.createAppeal(ownerId(request), parsed.data);
     if (result.error === "CHALLAN_NOT_FOUND")
@@ -223,10 +244,17 @@ router.post("/appeals", async (request, response) => {
         response,
         409,
         result.error,
-        "An active appeal already exists for this challan.",
+        "An appeal has already been submitted for this challan.",
       );
     return success(response, result.appeal);
-  } catch {
+  } catch (error) {
+    if (error.code === "23505")
+      return failure(
+        response,
+        409,
+        "APPEAL_EXISTS",
+        "An appeal has already been submitted for this challan.",
+      );
     return unavailable(response, "Your appeal could not be saved.");
   }
 });
