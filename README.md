@@ -1,31 +1,49 @@
 # TARS API
 
-Express API for the Traffic Administration and Regulation System. PostgreSQL is mandatory for all domain data, including staff accounts, OTP challenges, administration catalogs, assignments, challans, payments, appeals and notifications. The Node.js process does not provide an in-memory data fallback.
+The TARS (Traffic Administration and Regulation System) API powers the [Next.js web app](https://github.com/Rajdeep1745/tars-frontend). It handles staff and vehicle-owner sign-in, violation types and effective-dated fines, jurisdiction assignments, e-challans, payments, appeals, notifications, and audit activity. Express serves the API and PostgreSQL stores application data; the server has no in-memory database fallback.
 
-## Local setup
+## Run locally
+
+You need Node.js 20 or newer, npm, and PostgreSQL with permission to enable `pgcrypto`.
+
+1. Clone this repository and create a PostgreSQL database named `tars`:
+
+   ```bash
+   git clone https://github.com/Rajdeep1745/tars-backend.git
+   cd tars-backend
+   createdb -U postgres tars
+   ```
+
+   If `createdb` is not on your path, create `tars` through pgAdmin instead. Use your PostgreSQL role in place of `postgres` if needed.
+
+2. For a fresh database, connect pgAdmin Query Tool to `tars` and run [`db/pgadmin-setup.sql`](db/pgadmin-setup.sql). This one file creates the current schema and all development demo records. No migrations or separate seed files are needed.
+3. Copy `.env.example` to `.env`. Set `DATABASE_URL` to the local database connection string and replace the example `SESSION_SECRET` and `PAYMENT_SIMULATOR_SECRET` values. `WEB_ORIGIN` must match the frontend URL; it defaults to `http://localhost:3000`.
+4. Install and start the API:
+
+   ```bash
+   npm ci
+   npm run dev
+   ```
+
+5. Check `http://localhost:4000/api/health`. Start the [frontend](https://github.com/Rajdeep1745/tars-frontend#run-locally) separately to use the app in a browser. The frontend's `NEXT_PUBLIC_API_URL` must point to `http://localhost:4000/api` when using the default API port.
+
+The API checks PostgreSQL connectivity before listening. If startup fails, check `DATABASE_URL`, that PostgreSQL is running, and that the `tars` database exists.
+
+## Database setup
+
+Run `db/pgadmin-setup.sql` once in a newly created local `tars` database. It creates the current schema, staff and owner accounts, jurisdiction and officer assignments, violation types, vehicles, documents, challans, payments, appeals, notifications, and audit examples in one transaction. The sample police officer is assigned to the sample manager's Bengaluru Central area. The script can be rerun without duplicating these records, but it is intended for a fresh development database, not as an upgrade for an existing environment.
+
+`psql` is an alternative to pgAdmin:
 
 ```bash
-npm install
-copy .env.example .env
-npm run dev
+psql -U postgres -d tars -v ON_ERROR_STOP=1 -f db/pgadmin-setup.sql
 ```
 
-The service runs at `http://localhost:4000`. Set `WEB_ORIGIN` if the Next.js application is not running at `http://localhost:3000`.
+The files in `db/migrations` and `db/seeds` are retained for historical upgrades and reference. They are not part of fresh database setup. Do not run the demo setup against production.
 
-## Implemented API
+## Demo sign-in
 
-- `GET /api/health`
-- `POST /api/auth/staff/login`
-- `POST /api/auth/owner/start`
-- `POST /api/auth/owner/verify-otp`
-- `GET /api/auth/session`
-- `POST /api/auth/logout`
-- `GET /api/dashboard/staff`
-- `GET /api/dashboard/owner`
-
-## Demo accounts
-
-All staff passwords are `Tars@2026`.
+The local setup creates these staff accounts with development password `Tars@2026`:
 
 | Role                 | Email                |
 | -------------------- | -------------------- |
@@ -33,18 +51,12 @@ All staff passwords are `Tars@2026`.
 | Area manager         | `manager@tars.local` |
 | Police officer       | `officer@tars.local` |
 
-Owner identity: mobile `9876543210`, licence `KA01 20210001234`. Development OTP codes are generated per challenge and returned only outside production.
+The setup also creates a vehicle owner with mobile `9876543210` and driving licence `KA01 20210001234`. Owner verification uses a fresh code per challenge and shows it on the sign-in screen only in development. SMS delivery is not integrated.
 
-## PostgreSQL setup in pgAdmin
+## API and tests
 
-Create a database named `tars` in pgAdmin, connect Query Tool to that database, then run [db/pgadmin-setup.sql](db/pgadmin-setup.sql). It creates the complete schema and inserts the three staff credentials above.
+The active base path is `/api`. The app exposes role-scoped routes under `/api/admin`, `/api/manager`, and `/api/officer`, along with owner routes such as `/api/challans`, `/api/payments`, `/api/appeals`, and `/api/notifications`. Responses use `{ data }` on success and `{ error }` on failure. See the [project handover](https://github.com/Rajdeep1745/tars-frontend/blob/main/HANDOVER.md) for the route inventory and architecture notes.
 
-For migration-based setup, apply these files in order:
-
-1. `db/migrations/001_foundation.sql`
-2. `db/migrations/002_owner_self_service.sql`
-3. `db/migrations/003_persist_runtime_state.sql`
-
-For local demo records, then apply the files in `db/seeds` in numeric order. Seed data is stored in PostgreSQL and is never loaded into application memory as a fallback.
-
-Run `npm test` for the backend test suite.
+```bash
+npm test
+```
