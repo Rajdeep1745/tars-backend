@@ -4,7 +4,7 @@ async function overview() {
   const { rows } = await requireDatabase().query(
     `SELECT
        (SELECT count(*)::int FROM violation_types WHERE is_active) AS "activeViolationTypes",
-       (SELECT count(*)::int FROM fine_rules) AS "fineRules",
+       (SELECT count(*)::int FROM violation_types WHERE fine_effective_from > CURRENT_DATE) AS "scheduledFines",
        (SELECT count(*)::int FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE r.code='area_manager' AND u.is_active) AS "areaManagers",
        (SELECT count(*)::int FROM audit_logs) AS "auditEvents"`,
   );
@@ -17,9 +17,9 @@ async function overview() {
         detail: "Available to officers",
       },
       {
-        label: "Fine rules",
-        value: String(values.fineRules),
-        detail: "Effective-dated rules",
+        label: "Scheduled fines",
+        value: String(values.scheduledFines),
+        detail: "Future effective dates",
       },
       {
         label: "Area managers",
@@ -37,20 +37,37 @@ async function overview() {
 }
 
 async function listViolationTypes() {
-  const { rows } = await requireDatabase().query(
-    `SELECT id, code, name, category, description, is_active AS "isActive", updated_at AS "updatedAt"
-       FROM violation_types ORDER BY name`,
-  );
+  const { rows } = await selectViolationTypes(requireDatabase());
   return rows;
+}
+
+function selectViolationTypes(client, id) {
+  return client.query(
+    `SELECT v.id, v.code, v.name, v.description,
+            v.is_active AS "isActive", v.updated_at AS "updatedAt",
+            v.fine_amount::float8 AS amount,
+            to_char(v.fine_effective_from, 'YYYY-MM-DD') AS "effectiveFrom",
+            CASE WHEN v.fine_effective_from > CURRENT_DATE THEN 'scheduled' ELSE 'active' END AS "fineStatus"
+       FROM violation_types v
+      WHERE ($1::uuid IS NULL OR v.id = $1)
+      ORDER BY v.name`,
+    [id ?? null],
+  );
 }
 
 async function createViolation(input, actorId) {
   return transaction(async (client) => {
     const { rows } = await client.query(
-      `INSERT INTO violation_types (code, name, category, description)
-       VALUES (upper($1), $2, $3, $4)
-       RETURNING id, code, name, category, description, is_active AS "isActive", updated_at AS "updatedAt"`,
-      [input.code, input.name, input.category, input.description],
+      `INSERT INTO violation_types (code, name, description, fine_amount, fine_effective_from)
+       VALUES (upper($1), $2, $3, $4, $5)
+       RETURNING id, code, name, description, is_active AS "isActive", updated_at AS "updatedAt"`,
+      [
+        input.code,
+        input.name,
+        input.description ?? "",
+        input.amount,
+        input.effectiveFrom,
+      ],
     );
     await audit(
       client,
@@ -58,9 +75,14 @@ async function createViolation(input, actorId) {
       "VIOLATION_TYPE_CREATED",
       "violation_type",
       rows[0].id,
-      { code: rows[0].code },
+      {
+        code: rows[0].code,
+        amount: input.amount,
+        effectiveFrom: input.effectiveFrom,
+      },
     );
-    return rows[0];
+    const created = await selectViolationTypes(client, rows[0].id);
+    return created.rows[0];
   });
 }
 
@@ -69,16 +91,19 @@ async function updateViolation(id, input, actorId) {
     const { rows } = await client.query(
       `UPDATE violation_types SET
          code = COALESCE(upper($2), code), name = COALESCE($3, name),
-         category = COALESCE($4, category), description = COALESCE($5, description),
-         is_active = COALESCE($6, is_active), updated_at = now()
+         description = COALESCE($4, description),
+         fine_amount = COALESCE($5, fine_amount),
+         fine_effective_from = COALESCE($6, fine_effective_from),
+         is_active = COALESCE($7, is_active), updated_at = now()
        WHERE id = $1
-       RETURNING id, code, name, category, description, is_active AS "isActive", updated_at AS "updatedAt"`,
+       RETURNING id, code, name, description, is_active AS "isActive", updated_at AS "updatedAt"`,
       [
         id,
         input.code,
         input.name,
-        input.category,
         input.description,
+        input.amount,
+        input.effectiveFrom,
         input.isActive,
       ],
     );
@@ -89,85 +114,14 @@ async function updateViolation(id, input, actorId) {
       "VIOLATION_TYPE_UPDATED",
       "violation_type",
       id,
-      { active: rows[0].isActive },
+      {
+        active: rows[0].isActive,
+        amount: input.amount,
+        effectiveFrom: input.effectiveFrom,
+      },
     );
-    return rows[0];
-  });
-}
-
-async function listFineRules() {
-  const { rows } = await requireDatabase().query(
-    `SELECT f.id, f.violation_type_id AS "violationTypeId", v.name AS violation,
-            f.amount::float8 AS amount, f.effective_from AS "effectiveFrom",
-            CASE WHEN f.is_active THEN 'active' ELSE 'inactive' END AS status
-       FROM fine_rules f JOIN violation_types v ON v.id=f.violation_type_id
-      ORDER BY f.effective_from DESC, v.name`,
-  );
-  return rows;
-}
-
-async function createFineRule(input, actorId) {
-  return transaction(async (client) => {
-    const valid = await client.query(
-      "SELECT id FROM violation_types WHERE id=$1 AND is_active FOR SHARE",
-      [input.violationTypeId],
-    );
-    if (!valid.rowCount) return { error: "INVALID_VIOLATION_TYPE" };
-    const { rows } = await client.query(
-      `INSERT INTO fine_rules (violation_type_id, amount, effective_from)
-       VALUES ($1,$2,$3)
-       RETURNING id, violation_type_id AS "violationTypeId", amount::float8 AS amount,
-                 effective_from AS "effectiveFrom", 'active' AS status`,
-      [input.violationTypeId, input.amount, input.effectiveFrom],
-    );
-    await audit(
-      client,
-      actorId,
-      "FINE_RULE_CREATED",
-      "fine_rule",
-      rows[0].id,
-      input,
-    );
-    return rows[0];
-  });
-}
-
-async function updateFineRule(id, input, actorId) {
-  return transaction(async (client) => {
-    if (input.violationTypeId) {
-      const valid = await client.query(
-        "SELECT id FROM violation_types WHERE id=$1 AND is_active FOR SHARE",
-        [input.violationTypeId],
-      );
-      if (!valid.rowCount) return { error: "INVALID_VIOLATION_TYPE" };
-    }
-    const { rows } = await client.query(
-      `UPDATE fine_rules SET violation_type_id=COALESCE($2,violation_type_id),
-         amount=COALESCE($3,amount), effective_from=COALESCE($4,effective_from),
-         is_active=COALESCE($5,is_active)
-       WHERE id=$1
-       RETURNING id, violation_type_id AS "violationTypeId", amount::float8 AS amount,
-                 effective_from AS "effectiveFrom", CASE WHEN is_active THEN 'active' ELSE 'inactive' END AS status`,
-      [
-        id,
-        input.violationTypeId,
-        input.amount,
-        input.effectiveFrom,
-        input.status === undefined ? undefined : input.status === "active",
-      ],
-    );
-    if (!rows[0]) return null;
-    await audit(
-      client,
-      actorId,
-      input.status === "inactive"
-        ? "FINE_RULE_DEACTIVATED"
-        : "FINE_RULE_UPDATED",
-      "fine_rule",
-      id,
-      input,
-    );
-    return rows[0];
+    const updated = await selectViolationTypes(client, id);
+    return updated.rows[0];
   });
 }
 
@@ -305,9 +259,6 @@ module.exports = {
   listViolationTypes,
   createViolation,
   updateViolation,
-  listFineRules,
-  createFineRule,
-  updateFineRule,
   listAreas,
   listManagers,
   createManager,

@@ -8,14 +8,14 @@ const router = express.Router();
 const violationSchema = z.object({
   code: z.string().trim().min(3).max(32),
   name: z.string().trim().min(3).max(100),
-  category: z.string().trim().min(3).max(80),
-  description: z.string().trim().min(5).max(300),
-});
-const fineRuleSchema = z.object({
-  violationTypeId: z.string().uuid(),
+  description: z.string().trim().max(300).optional().default(""),
   amount: z.coerce.number().positive().max(1000000),
   effectiveFrom: z.string().date(),
 });
+const violationUpdateSchema = z.union([
+  violationSchema,
+  z.object({ isActive: z.boolean() }),
+]);
 const managerSchema = z.object({
   name: z.string().trim().min(3).max(100),
   email: z.string().email(),
@@ -90,11 +90,7 @@ router.post("/violation-types", async (request, response) => {
   }
 });
 router.patch("/violation-types/:id", async (request, response) => {
-  const body = parse(
-    violationSchema.partial().extend({ isActive: z.boolean().optional() }),
-    request.body,
-    response,
-  );
+  const body = parse(violationUpdateSchema, request.body, response);
   if (!body) return;
   try {
     const item = await repository.updateViolation(
@@ -110,57 +106,6 @@ router.patch("/violation-types/:id", async (request, response) => {
           "NOT_FOUND",
           "That violation type no longer exists.",
         );
-  } catch (error) {
-    return databaseError(response, error);
-  }
-});
-router.get("/fine-rules", async (_request, response) => {
-  try {
-    return success(response, await repository.listFineRules());
-  } catch {
-    return unavailable(response);
-  }
-});
-router.post("/fine-rules", async (request, response) => {
-  const body = parse(fineRuleSchema, request.body, response);
-  if (!body) return;
-  try {
-    const result = await repository.createFineRule(
-      body,
-      request.session.userId,
-    );
-    return result.error
-      ? failure(response, 400, result.error, "Choose an active violation type.")
-      : success(response.status(201), result);
-  } catch (error) {
-    return databaseError(response, error);
-  }
-});
-router.patch("/fine-rules/:id", async (request, response) => {
-  const body = parse(
-    fineRuleSchema
-      .partial()
-      .extend({ status: z.enum(["active", "inactive"]).optional() }),
-    request.body,
-    response,
-  );
-  if (!body) return;
-  try {
-    const result = await repository.updateFineRule(
-      request.params.id,
-      body,
-      request.session.userId,
-    );
-    if (result?.error)
-      return failure(
-        response,
-        400,
-        result.error,
-        "Choose an active violation type.",
-      );
-    return result
-      ? success(response, result)
-      : failure(response, 404, "NOT_FOUND", "That fine rule no longer exists.");
   } catch (error) {
     return databaseError(response, error);
   }
@@ -234,4 +179,8 @@ router.get("/audit-logs", async (_request, response) => {
   }
 });
 
-module.exports = { administrationRouter: router };
+module.exports = {
+  administrationRouter: router,
+  violationSchema,
+  violationUpdateSchema,
+};

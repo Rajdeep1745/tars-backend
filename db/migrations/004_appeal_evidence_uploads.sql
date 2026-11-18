@@ -1,7 +1,7 @@
 -- Persist uploaded appeal evidence in PostgreSQL. Apply after migration 003.
 ALTER TABLE evidence_files
-  ADD COLUMN IF NOT EXISTS content BYTEA,
-  ADD COLUMN IF NOT EXISTS byte_size INTEGER;
+ADD COLUMN IF NOT EXISTS CONTENT BYTEA,
+ADD COLUMN IF NOT EXISTS byte_size INTEGER;
 
 DO $$
 BEGIN
