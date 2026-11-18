@@ -3,10 +3,10 @@ const { requireDatabase, transaction } = require("../../shared/db");
 async function overview() {
   const { rows } = await requireDatabase().query(
     `SELECT
-       (SELECT count(*)::int FROM violation_types WHERE is_active) AS "activeViolationTypes",
-       (SELECT count(*)::int FROM violation_types WHERE fine_effective_from > CURRENT_DATE) AS "scheduledFines",
+       (SELECT count(*)::int FROM violation_types WHERE is_active AND fine_effective_from <= CURRENT_DATE) AS "activeViolationTypes",
+       (SELECT count(*)::int FROM violation_types WHERE is_active AND fine_effective_from > CURRENT_DATE) AS "scheduledFines",
        (SELECT count(*)::int FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE r.code='area_manager' AND u.is_active) AS "areaManagers",
-       (SELECT count(*)::int FROM audit_logs) AS "auditEvents"`,
+       (SELECT count(*)::int FROM violation_types WHERE NOT is_active) AS "deactivatedViolationTypes"`,
   );
   const values = rows[0];
   return {
@@ -17,7 +17,7 @@ async function overview() {
         detail: "Available to officers",
       },
       {
-        label: "Scheduled fines",
+        label: "Scheduled violation types",
         value: String(values.scheduledFines),
         detail: "Future effective dates",
       },
@@ -27,9 +27,9 @@ async function overview() {
         detail: "Provisioned accounts",
       },
       {
-        label: "Audit events",
-        value: String(values.auditEvents),
-        detail: "Traceable changes",
+        label: "Deactivated violation types",
+        value: String(values.deactivatedViolationTypes),
+        detail: "Unavailable to officers",
       },
     ],
     recentAudit: await listAuditLogs(5),

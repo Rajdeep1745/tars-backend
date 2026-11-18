@@ -1,0 +1,63 @@
+import { createRequire } from "node:module";
+import { describe, expect, it, vi } from "vitest";
+
+const require = createRequire(import.meta.url);
+
+describe("administration overview", () => {
+  it("separates effective, scheduled, and deactivated violation counts", async () => {
+    const dbPath = require.resolve("../src/shared/db.js");
+    const repositoryPath =
+      require.resolve("../src/modules/administration/administration.repository.js");
+    const originalDb = require(dbPath);
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            activeViolationTypes: 3,
+            scheduledFines: 1,
+            areaManagers: 2,
+            deactivatedViolationTypes: 1,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [] });
+
+    try {
+      require.cache[dbPath].exports = {
+        ...originalDb,
+        requireDatabase: () => ({ query }),
+      };
+      delete require.cache[repositoryPath];
+
+      const { overview } = require(repositoryPath);
+      const result = await overview();
+      const sql = query.mock.calls[0][0];
+
+      expect(sql).toMatch(/is_active AND fine_effective_from <= CURRENT_DATE/);
+      expect(sql).toMatch(/is_active AND fine_effective_from > CURRENT_DATE/);
+      expect(sql).toMatch(/WHERE NOT is_active/);
+      expect(result.metrics).toEqual([
+        {
+          label: "Active violation types",
+          value: "3",
+          detail: "Available to officers",
+        },
+        {
+          label: "Scheduled violation types",
+          value: "1",
+          detail: "Future effective dates",
+        },
+        { label: "Area managers", value: "2", detail: "Provisioned accounts" },
+        {
+          label: "Deactivated violation types",
+          value: "1",
+          detail: "Unavailable to officers",
+        },
+      ]);
+    } finally {
+      delete require.cache[repositoryPath];
+      require.cache[dbPath].exports = originalDb;
+    }
+  });
+});
