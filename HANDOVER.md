@@ -1,6 +1,6 @@
 # TARS Backend Handover
 
-Reorganized on 30 November 2026 from the 18 November 2026 handover; later changes are noted explicitly. Frontend routes and UI details are in `../tars-frontend/HANDOVER.md`. Keep credentials, tokens, and other secrets out of source control. Preserve the existing staged changes in both repositories.
+Updated on 1 December 2026. Frontend routes and UI details are in `../tars-frontend/HANDOVER.md`. Keep credentials, tokens, and other secrets out of source control. Both repository working trees were clean at this handover check; preserve any later user changes.
 
 ## Runtime
 
@@ -41,7 +41,7 @@ Files:
 
 - `src/modules/auth/auth.service.js` — signed session helpers `makeSession`, `verifyToken`, `publicSession`.
 - `src/modules/auth/auth.middleware.js` — session parsing, role authorization, and database account verification on protected requests.
-- `src/modules/auth/auth.repository.js` — persisted OTP challenges for all users.
+- `src/modules/auth/auth.repository.js` — stateless encrypted development OTP challenges and account lookup during verification.
 - `src/modules/auth/staff.repository.js` — staff mobile lookup with manager assignment scope.
 - `src/modules/auth/auth.routes.js` — endpoint handlers.
 
@@ -52,7 +52,7 @@ Owner login is mobile + driving licence + OTP:
 1. `POST /api/auth/owner/start`
 2. `POST /api/auth/owner/verify-otp`
 
-The owner identity lookup checks mobile and licence in `users` and `driver_licences`. `auth.repository.js#createChallenge` and `verifyChallenge` serve both staff and owners. Delivery remains simulated for development; no SMS provider is integrated.
+The owner identity lookup checks mobile and licence in `users` and `driver_licences`. `auth.repository.js#createChallenge` and `verifyChallenge` serve both staff and owners. Development returns the six-digit code on screen and an encrypted challenge token; neither the code nor login attempts are stored in PostgreSQL. The token expires after five minutes, but without server-side storage it cannot be marked used or revoked. Production start routes return `OTP_UNAVAILABLE` until a delivery and verification service is integrated.
 
 Other endpoints: `GET /api/auth/session`, `POST /api/auth/logout`.
 
@@ -91,7 +91,7 @@ Only the system administrator provisions area managers. `POST /admin/area-manage
 
 The disposable PostgreSQL integration test exercised mobile OTP, assignment replacement, unassignment, and permanent account deletion.
 
-`GET /admin/overview` returns cards in this order: active violation types, scheduled violation types, active area managers, and deactivated violation types. Active means `is_active=true` with `fine_effective_from <= CURRENT_DATE`; scheduled means `is_active=true` with a later effective date; deactivated means `is_active=false`, regardless of date. The audit event count is no longer an overview card, but recent audit activity and the audit trail remain available. `GET /admin/violation-types` includes `effectiveFrom`; the admin table displays that date in its own **Active from** column for every type, including scheduled types.
+`GET /admin/overview` returns cards in this order: active violation types, scheduled violation types, assigned area managers, and deactivated violation types. The manager count includes scheduled assignments. For violation types, active means `is_active=true` with `fine_effective_from <= CURRENT_DATE`; scheduled means `is_active=true` with a later effective date; deactivated means `is_active=false`, regardless of date. The audit event count is no longer an overview card, but recent audit activity and the audit trail remain available. `GET /admin/violation-types` includes `effectiveFrom`; the admin table displays that date in its own **Active from** column for every type, including scheduled types.
 
 ### Area manager (`area_manager`)
 
@@ -157,7 +157,7 @@ The current owner handlers call the PostgreSQL repository. Payment starts are pe
 
 For a **new local development database**, create `tars` and run the single `tars-backend/db/pgadmin-setup.sql` file. It creates the current schema and all demo records in one transaction. No migration or separate seed execution is required. The file includes the three default staff identities, the default owner identity, the default officer's active Bengaluru Central assignment to the default manager, and operational examples for vehicles, documents, violation types, challans, payments, appeals, notifications, and audit history. Run it only on a fresh development database; it is not an upgrade script for an existing environment.
 
-The historical migrations remain for existing deployments. Migration 011 upgrades the legacy identity schema to mobile OTP and a text role. Migration 013 adds area addresses and removes the manager assignment end date. Seeds are development references and are not needed after the consolidated setup; do not layer them over a new database or load them into production.
+The historical migrations remain for existing deployments. Migration 011 upgrades the legacy identity schema to mobile OTP and a text role. Migration 013 adds area addresses and removes the manager assignment end date. Migration 014 drops the legacy `otp_challenges` and `login_attempts` tables; it removes their existing rows. Fresh setup creates neither table. Seeds are development references and are not needed after the consolidated setup; do not layer them over a new database or load them into production.
 
 **Verified locally:** the consolidated script ran twice against a disposable PostgreSQL database without duplicate records. It created seven violation types, nine challans, three payments, four appeals, and four vehicle document records. The default officer's active assignment and the default owner's licence matched the frontend sign-in examples. The disposable database was removed after the test. This does not establish the state of any other database/environment.
 
@@ -216,7 +216,7 @@ Current tests are under `tars-backend/tests`:
 
 ## Unfinished work and cautions
 
-1. **Production OTP:** replace simulated OTP delivery with a real provider, rate limiting, monitoring, and secure production handling.
+1. **Production OTP:** start routes deliberately return `OTP_UNAVAILABLE`. Integrate a real delivery and verification provider, rate limiting, monitoring, and secure production handling before production sign-in can work. The development token has no server-side attempt limit or one-time consumption.
 2. **Existing database upgrades:** `db/pgadmin-setup.sql` is for a new local development database. Existing environments need their own upgrade process using the historical migrations as appropriate to their current state.
 3. **Officer evidence and document data:** the officer workflow is implemented and the setup includes four sample vehicle documents, but no live document-verification provider is integrated. Populate production `vehicle_documents` through a trusted source or future provider adapter; uploaded evidence remains PostgreSQL `BYTEA` in the present capped development workflow.
 4. **Evidence storage:** uploaded evidence is currently stored in PostgreSQL as `BYTEA` and sent as base64 JSON. This is appropriate for the present capped development workflow; assess object storage, malware scanning, retention policy, and upload streaming before production use.

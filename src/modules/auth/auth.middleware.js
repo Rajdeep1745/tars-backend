@@ -22,7 +22,14 @@ async function verifyAccount(request, response, next) {
   const session = request.session;
   try {
     const { rowCount } = await requireDatabase().query(
-      "SELECT 1 FROM users WHERE id=$1 AND role=$2",
+      `SELECT 1 FROM users u WHERE u.id=$1 AND u.role=$2
+         AND (u.role <> 'police_officer' OR (
+           u.officer_enabled AND EXISTS (
+             SELECT 1 FROM officer_area_assignments oa
+             JOIN areas a ON a.id=oa.area_id AND a.is_active
+             WHERE oa.officer_id=u.id AND oa.active_to IS NULL
+           )
+         ))`,
       [session.userId, session.role],
     );
     if (!rowCount)

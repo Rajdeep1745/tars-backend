@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS users (
     )
   ),
   display_name TEXT NOT NULL,
+  officer_enabled BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

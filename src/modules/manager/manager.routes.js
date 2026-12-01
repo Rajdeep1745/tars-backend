@@ -73,6 +73,17 @@ router.get("/officers", async (request, response) => {
     return unavailable(response);
   }
 });
+router.get("/assignable-officers", async (request, response) => {
+  if (!(await requireScope(request, response))) return;
+  try {
+    return success(
+      response,
+      await repository.listAssignableOfficers(request.session.userId),
+    );
+  } catch {
+    return unavailable(response);
+  }
+});
 router.post("/officers", async (request, response) => {
   if (!(await requireScope(request, response))) return;
   const body = parse(
@@ -110,7 +121,17 @@ router.post("/officers", async (request, response) => {
 });
 router.patch("/officers/:id", async (request, response) => {
   if (!(await requireScope(request, response))) return;
-  const body = parse(z.object({ name: z.string().min(3) }), request, response);
+  const body = parse(
+    z.object({
+      name: z.string().min(3),
+      mobile: z
+        .string()
+        .regex(/^\d{10}$/)
+        .optional(),
+    }),
+    request,
+    response,
+  );
   if (!body) return;
   try {
     const officer = await repository.updateOfficer(
@@ -120,6 +141,54 @@ router.patch("/officers/:id", async (request, response) => {
     );
     return officer
       ? success(response, officer)
+      : failure(
+          response,
+          404,
+          "OFFICER_NOT_FOUND",
+          "Officer is outside your jurisdiction.",
+        );
+  } catch (error) {
+    return error.code === "23505"
+      ? failure(
+          response,
+          409,
+          "MOBILE_EXISTS",
+          "An account already uses that mobile number.",
+        )
+      : unavailable(response);
+  }
+});
+router.patch("/officers/:id/status", async (request, response) => {
+  if (!(await requireScope(request, response))) return;
+  const body = parse(z.object({ enabled: z.boolean() }), request, response);
+  if (!body) return;
+  try {
+    const officer = await repository.setOfficerEnabled(
+      request.params.id,
+      body.enabled,
+      request.session.userId,
+    );
+    return officer
+      ? success(response, officer)
+      : failure(
+          response,
+          404,
+          "OFFICER_NOT_FOUND",
+          "Officer is outside your jurisdiction.",
+        );
+  } catch {
+    return unavailable(response);
+  }
+});
+router.delete("/officers/:id/assignment", async (request, response) => {
+  if (!(await requireScope(request, response))) return;
+  try {
+    const removed = await repository.removeOfficerAssignment(
+      request.params.id,
+      request.session.userId,
+    );
+    return removed
+      ? success(response, { removed: true })
       : failure(
           response,
           404,

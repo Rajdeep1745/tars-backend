@@ -14,15 +14,31 @@ async function findScope(managerId, client = requireDatabase()) {
 
 async function listOfficers(managerId, query = "") {
   const { rows } = await requireDatabase().query(
-    `SELECT u.id, u.display_name AS name, u.mobile,
+    `SELECT u.id, u.display_name AS name, u.mobile, u.officer_enabled AS "enabled",
             a.id AS "areaId", a.name AS area, assignment.active_from AS "assignedAt",
             assignment.created_at AS "updatedAt"
        FROM users u JOIN officer_area_assignments assignment ON assignment.officer_id=u.id AND assignment.active_to IS NULL
        JOIN areas a ON a.id=assignment.area_id
        JOIN area_manager_assignments manager_assignment ON manager_assignment.area_id=a.id AND manager_assignment.manager_id=$1 AND manager_assignment.active_from <= CURRENT_DATE
-      WHERE ($2='' OR lower(u.display_name || ' ' || u.mobile) LIKE '%' || lower($2) || '%')
+      WHERE u.role='police_officer'
+        AND ($2='' OR lower(u.display_name || ' ' || u.mobile) LIKE '%' || lower($2) || '%')
       ORDER BY u.display_name`,
     [managerId, query],
+  );
+  return rows;
+}
+
+async function listAssignableOfficers(managerId) {
+  const scope = await findScope(managerId);
+  if (!scope) return [];
+  const { rows } = await requireDatabase().query(
+    `SELECT u.id, u.display_name AS name, u.mobile
+       FROM users u
+       LEFT JOIN officer_area_assignments assignment
+         ON assignment.officer_id=u.id AND assignment.active_to IS NULL
+      WHERE u.role='police_officer'
+        AND assignment.id IS NULL
+      ORDER BY u.display_name`,
   );
   return rows;
 }
@@ -33,7 +49,7 @@ async function createOfficer(input, managerId) {
     if (!scope) return null;
     const { rows } = await client.query(
       `INSERT INTO users (mobile,display_name,role) VALUES ($1,$2,'police_officer')
-       RETURNING id,display_name AS name,mobile`,
+       RETURNING id,display_name AS name,mobile,officer_enabled AS "enabled"`,
       [input.mobile, input.name],
     );
     const officer = rows[0];
@@ -64,17 +80,58 @@ async function updateOfficer(id, input, managerId) {
     const scoped = await client.query(
       `SELECT u.id FROM users u JOIN officer_area_assignments oa ON oa.officer_id=u.id AND oa.active_to IS NULL
        JOIN area_manager_assignments ma ON ma.area_id=oa.area_id AND ma.manager_id=$2 AND ma.active_from <= CURRENT_DATE
-       WHERE u.id=$1 FOR UPDATE OF u`,
+       WHERE u.id=$1 AND u.role='police_officer' FOR UPDATE OF u`,
       [id, managerId],
     );
     if (!scoped.rowCount) return null;
     await client.query(
-      `UPDATE users SET display_name=$2,updated_at=now() WHERE id=$1`,
-      [id, input.name],
+      `UPDATE users SET display_name=$2,mobile=COALESCE($3,mobile),updated_at=now() WHERE id=$1`,
+      [id, input.name, input.mobile ?? null],
     );
     await audit(client, managerId, "POLICE_OFFICER_UPDATED", "user", id, {});
     const officers = await listOfficersWithClient(client, managerId, id);
     return officers[0] ?? null;
+  });
+}
+
+async function setOfficerEnabled(id, enabled, managerId) {
+  return transaction(async (client) => {
+    const { rows } = await client.query(
+      `UPDATE users u SET officer_enabled=$3,updated_at=now()
+        FROM officer_area_assignments oa
+        JOIN area_manager_assignments ma ON ma.area_id=oa.area_id
+       WHERE u.id=$1 AND u.role='police_officer' AND oa.officer_id=u.id
+         AND oa.active_to IS NULL AND ma.manager_id=$2
+         AND ma.active_from <= CURRENT_DATE
+       RETURNING u.id`,
+      [id, managerId, enabled],
+    );
+    if (!rows.length) return null;
+    await audit(
+      client,
+      managerId,
+      enabled ? "POLICE_OFFICER_ACTIVATED" : "POLICE_OFFICER_DEACTIVATED",
+      "user",
+      id,
+      {},
+    );
+    return (await listOfficersWithClient(client, managerId, id))[0] ?? null;
+  });
+}
+
+async function removeOfficerAssignment(id, managerId) {
+  return transaction(async (client) => {
+    const { rows } = await client.query(
+      `DELETE FROM officer_area_assignments oa USING area_manager_assignments ma, users u
+       WHERE oa.officer_id=$1 AND oa.active_to IS NULL AND oa.area_id=ma.area_id
+         AND u.id=oa.officer_id AND u.role='police_officer'
+         AND ma.manager_id=$2 AND ma.active_from <= CURRENT_DATE
+       RETURNING oa.id`,
+      [id, managerId],
+    );
+    if (!rows.length) return false;
+    await audit(client, managerId, "POLICE_OFFICER_UNASSIGNED", "user", id, {});
+    return true;
   });
 }
 
@@ -168,17 +225,17 @@ async function reports(managerId, paymentStatus) {
       [scope.id],
     ),
     pool.query(
-      `SELECT status AS label,count(*)::int AS value FROM (VALUES ('paid'),('unpaid'),('awaiting_confirmation')) expected(status)
+      `SELECT status AS label,count(c.id)::int AS value FROM (VALUES ('paid'),('unpaid'),('awaiting_confirmation')) expected(status)
        LEFT JOIN challans c ON c.payment_status=expected.status AND c.area_id=$1
          AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
        GROUP BY status ORDER BY status`,
       [scope.id],
     ),
     pool.query(
-      `SELECT u.display_name AS label,count(c.id)::int AS value FROM officer_area_assignments oa JOIN users u ON u.id=oa.officer_id
-       LEFT JOIN challans c ON c.officer_id=u.id AND c.area_id=oa.area_id
+      `SELECT u.display_name AS label,count(c.id)::int AS value FROM challans c
+       JOIN users u ON u.id=c.officer_id
+       WHERE c.area_id=$1
          AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
-       WHERE oa.area_id=$1 AND oa.active_to IS NULL
        GROUP BY u.id,u.display_name ORDER BY u.display_name`,
       [scope.id],
     ),
@@ -197,6 +254,7 @@ async function reports(managerId, paymentStatus) {
   summary.finesImposed = summary.finesImposed.toFixed(2);
   summary.finesCollected = summary.finesCollected.toFixed(2);
   return {
+    area: { id: scope.id, name: scope.name },
     summary,
     violationRows: violationsResult.rows,
     paymentRows: paymentsResult.rows,
@@ -218,10 +276,15 @@ async function overview(managerId) {
     ),
     pool.query(
       `SELECT type,label,at FROM (
-         SELECT 'challan' AS type,c.challan_number || ' issued' AS label,c.issued_at AS at FROM challans c WHERE c.area_id=$1
+         SELECT 'challan' AS type,c.challan_number || ' Issued' AS label,c.issued_at AS at FROM challans c WHERE c.area_id=$1
            AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
          UNION ALL
-         SELECT 'appeal',ap.appeal_reference || ' ' || replace(ap.status,'_',' '),ap.submitted_at FROM appeals ap JOIN challans c ON c.id=ap.challan_id WHERE c.area_id=$1
+         SELECT 'appeal',ap.appeal_reference || ' ' || CASE ap.status
+           WHEN 'submitted' THEN 'Submitted'
+           WHEN 'under_review' THEN 'Under Review'
+           WHEN 'approved' THEN 'Approved'
+           WHEN 'rejected' THEN 'Rejected'
+           ELSE ap.status END,ap.submitted_at FROM appeals ap JOIN challans c ON c.id=ap.challan_id WHERE c.area_id=$1
        ) activity ORDER BY at DESC LIMIT 8`,
       [scope.id],
     ),
@@ -255,11 +318,11 @@ async function overview(managerId) {
 
 async function listOfficersWithClient(client, managerId, officerId) {
   const { rows } = await client.query(
-    `SELECT u.id,u.display_name AS name,u.mobile,a.id AS "areaId",a.name AS area,
+    `SELECT u.id,u.display_name AS name,u.mobile,u.officer_enabled AS "enabled",a.id AS "areaId",a.name AS area,
             oa.active_from AS "assignedAt",oa.created_at AS "updatedAt"
        FROM users u JOIN officer_area_assignments oa ON oa.officer_id=u.id AND oa.active_to IS NULL
        JOIN areas a ON a.id=oa.area_id JOIN area_manager_assignments ma ON ma.area_id=a.id AND ma.manager_id=$1 AND ma.active_from <= CURRENT_DATE
-      WHERE u.id=$2`,
+      WHERE u.id=$2 AND u.role='police_officer'`,
     [managerId, officerId],
   );
   return rows;
@@ -275,8 +338,11 @@ function audit(client, actorId, action, resourceType, resourceId, context) {
 module.exports = {
   findScope,
   listOfficers,
+  listAssignableOfficers,
   createOfficer,
   updateOfficer,
+  setOfficerEnabled,
+  removeOfficerAssignment,
   listAssignments,
   assignOfficer,
   reports,

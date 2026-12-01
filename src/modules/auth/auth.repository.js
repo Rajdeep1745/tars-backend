@@ -69,7 +69,7 @@ async function verifyChallenge(challengeId, otp) {
 
   const { rows } = await requireDatabase().query(
     `SELECT users.id AS "userId", users.mobile, users.display_name AS name, users.role,
-            area.name AS area
+            COALESCE(area.name, officer_area.name) AS area
        FROM users
        LEFT JOIN LATERAL (
          SELECT a.name FROM area_manager_assignments assignment
@@ -77,11 +77,20 @@ async function verifyChallenge(challengeId, otp) {
          WHERE assignment.manager_id=users.id AND assignment.active_from <= CURRENT_DATE
          LIMIT 1
        ) area ON true
-      WHERE users.id=$1`,
+       LEFT JOIN LATERAL (
+         SELECT a.name FROM officer_area_assignments assignment
+         JOIN areas a ON a.id=assignment.area_id AND a.is_active
+         WHERE assignment.officer_id=users.id AND assignment.active_to IS NULL
+         LIMIT 1
+       ) officer_area ON true
+      WHERE users.id=$1 AND (users.role <> 'police_officer' OR users.officer_enabled)`,
     [challenge.userId],
   );
   const user = rows[0];
-  if (!user || (user.role === "area_manager" && !user.area))
+  if (
+    !user ||
+    (["area_manager", "police_officer"].includes(user.role) && !user.area)
+  )
     return { error: "OTP_INVALID" };
 
   return {

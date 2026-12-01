@@ -41,6 +41,8 @@ psql -U postgres -d tars -v ON_ERROR_STOP=1 -f db/pgadmin-setup.sql
 
 The files in `db/migrations` and `db/seeds` are retained for historical upgrades and reference. They are not part of fresh database setup. Do not run the demo setup against production.
 
+To add manager workflow cases to an existing development database, run `db/seeds/005_manager_scenarios.sql` after the current schema is installed. It adds an active manager with an officer, a scheduled manager, an unassigned manager, an unassigned officer, an available area, two challans (paid and unpaid), and a pending appeal. Challan and appeal rows use the sample vehicles from the development setup. The seed is safe to rerun and leaves existing accounts and assignments unchanged.
+
 For an existing database, `db/migrations/009_unique_area_manager_areas.sql` adds the unique index that prevents two open manager assignments for one area. First resolve any existing duplicate open assignments; otherwise the index cannot be created. The admin manager screen shows the names holding each area and lets a system administrator remove stale assignments. The API also rejects new duplicate assignments before this migration is applied.
 
 `db/migrations/010_remove_user_active_status.sql` removes the user account status column. `db/migrations/011_unified_mobile_users.sql` adds a unique mobile and fixed text role to each user, remaps owner references to users, removes legacy identity tables and credentials, and deletes closed assignment rows. Both were applied to the local development database. Fresh databases use the consolidated setup script. Existing sessions must sign in again after migration.
@@ -48,6 +50,8 @@ For an existing database, `db/migrations/009_unique_area_manager_areas.sql` adds
 `db/migrations/012_bootstrap_admin_mobile.sql` reserves `0000000000` for the existing development administrator. `db/migrations/013_area_schedule_and_address.sql` adds `areas.address`, removes `area_manager_assignments.active_to`, and makes manager and area assignments unique across all rows. Apply these migrations in order to an existing database after checking for duplicate manager or area assignments. Existing areas receive an empty address and should be edited by an administrator to add their real address. Manager assignment status is calculated from `active_from`: future dates are scheduled; today and earlier dates are active. Reassignment replaces the previous row.
 
 `db/migrations/014_remove_development_auth_records.sql` drops `otp_challenges` and `login_attempts` from an existing database. Development sign-in now returns a random six-digit code on screen and verifies it using a five-minute encrypted challenge token; neither codes nor attempts are stored in PostgreSQL. A token cannot be revoked or marked used without server-side storage, so this flow is development-only. Production sign-in returns `OTP_UNAVAILABLE` until a delivery and verification service is integrated. Applying migration 014 removes any existing rows in those two tables.
+
+`db/migrations/015_officer_account_status.sql` adds the officer-only access flag to existing databases. An area manager can edit an assigned officer's name and mobile, activate or deactivate that account, and remove the officer's area assignment. Deactivated or unassigned officers cannot sign in or use existing sessions. Removing an assignment retains the officer account and past challans; the officer becomes available for reassignment.
 
 ## Demo sign-in
 

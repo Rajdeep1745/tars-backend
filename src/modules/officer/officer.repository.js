@@ -35,7 +35,7 @@ async function findScope(officerId, client = requireDatabase()) {
     `SELECT u.id AS "officerId",u.display_name AS "officerName",a.id AS "areaId",a.name AS area
        FROM users u JOIN officer_area_assignments oa ON oa.officer_id=u.id AND oa.active_to IS NULL
        JOIN areas a ON a.id=oa.area_id AND a.is_active
-      WHERE u.id=$1 AND u.role='police_officer' LIMIT 1`,
+      WHERE u.id=$1 AND u.role='police_officer' AND u.officer_enabled LIMIT 1`,
     [officerId],
   );
   return rows[0] ?? null;

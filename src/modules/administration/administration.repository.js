@@ -253,10 +253,20 @@ async function assignManager(input, actorId) {
         error: "AREA_ALREADY_ASSIGNED",
         assignedTo: occupied.rows.map((manager) => manager.name),
       };
-    await client.query(
-      "DELETE FROM officer_area_assignments WHERE manager_id=$1",
+    const currentAssignment = await client.query(
+      'SELECT area_id AS "areaId" FROM area_manager_assignments WHERE manager_id=$1',
       [input.managerId],
     );
+    if (
+      currentAssignment.rows.some(
+        (assignment) => assignment.areaId !== input.areaId,
+      )
+    ) {
+      await client.query(
+        "DELETE FROM officer_area_assignments WHERE manager_id=$1",
+        [input.managerId],
+      );
+    }
     await client.query(
       "DELETE FROM area_manager_assignments WHERE manager_id=$1",
       [input.managerId],
