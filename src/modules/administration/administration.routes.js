@@ -1,7 +1,11 @@
 const express = require("express");
 const { z } = require("zod");
 const { success, failure } = require("../../shared/http");
-const { authenticate, allowRoles } = require("../auth/auth.middleware");
+const {
+  authenticate,
+  allowRoles,
+  verifyAccount,
+} = require("../auth/auth.middleware");
 const repository = require("./administration.repository");
 
 const router = express.Router();
@@ -18,9 +22,13 @@ const violationUpdateSchema = z.union([
 ]);
 const managerSchema = z.object({
   name: z.string().trim().min(3).max(100),
-  email: z.string().email(),
-  password: z.string().min(12).max(128),
+  mobile: z.string().regex(/^\d{10}$/),
   areaId: z.string().uuid(),
+});
+const areaSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  address: z.string().trim().min(5).max(300),
+  isActive: z.boolean(),
 });
 const assignmentSchema = z.object({
   managerId: z.string().uuid(),
@@ -61,7 +69,7 @@ function databaseError(response, error) {
   return unavailable(response);
 }
 
-router.use(authenticate, allowRoles("system_admin"));
+router.use(authenticate, allowRoles("system_admin"), verifyAccount);
 
 router.get("/overview", async (_request, response) => {
   try {
@@ -117,6 +125,37 @@ router.get("/areas", async (_request, response) => {
     return unavailable(response);
   }
 });
+router.post("/areas", async (request, response) => {
+  const body = parse(areaSchema, request.body, response);
+  if (!body) return;
+  try {
+    return success(
+      response.status(201),
+      await repository.createArea(body, request.session.userId),
+    );
+  } catch (error) {
+    return databaseError(response, error);
+  }
+});
+router.patch("/areas/:id", async (request, response) => {
+  const areaId = z.string().uuid().safeParse(request.params.id);
+  if (!areaId.success)
+    return failure(response, 400, "VALIDATION_ERROR", "Choose a valid area.");
+  const body = parse(areaSchema, request.body, response);
+  if (!body) return;
+  try {
+    const area = await repository.updateArea(
+      areaId.data,
+      body,
+      request.session.userId,
+    );
+    return area
+      ? success(response, area)
+      : failure(response, 404, "NOT_FOUND", "That area no longer exists.");
+  } catch (error) {
+    return databaseError(response, error);
+  }
+});
 router.get("/area-managers", async (_request, response) => {
   try {
     return success(response, await repository.listManagers());
@@ -129,6 +168,13 @@ router.post("/area-managers", async (request, response) => {
   if (!body) return;
   try {
     const result = await repository.createManager(body, request.session.userId);
+    if (result.error === "AREA_ALREADY_ASSIGNED")
+      return failure(
+        response,
+        409,
+        result.error,
+        `This area is already assigned to ${result.assignedTo.join(", ")}.`,
+      );
     return result.error
       ? failure(response, 400, result.error, "Choose an active jurisdiction.")
       : success(response.status(201), result);
@@ -141,21 +187,57 @@ router.post("/area-manager-assignments", async (request, response) => {
   if (!body) return;
   try {
     const result = await repository.assignManager(body, request.session.userId);
-    return result
-      ? success(response.status(201), result)
-      : failure(
+    if (result.error === "AREA_ALREADY_ASSIGNED")
+      return failure(
+        response,
+        409,
+        result.error,
+        `This area is already assigned to ${result.assignedTo.join(", ")}.`,
+      );
+    return result.error
+      ? failure(
           response,
           400,
           "INVALID_ASSIGNMENT",
           "Choose an active area and an area-manager account.",
-        );
+        )
+      : success(response.status(201), result);
   } catch {
     return unavailable(response);
   }
 });
+router.delete(
+  "/area-manager-assignments/:managerId",
+  async (request, response) => {
+    const managerId = z.string().uuid().safeParse(request.params.managerId);
+    if (!managerId.success)
+      return failure(
+        response,
+        400,
+        "VALIDATION_ERROR",
+        "Choose a valid area manager.",
+      );
+    try {
+      const assignment = await repository.removeManagerAssignment(
+        managerId.data,
+        request.session.userId,
+      );
+      return assignment
+        ? success(response, { id: assignment.id, removed: true })
+        : failure(
+            response,
+            404,
+            "NOT_FOUND",
+            "That manager has no active area assignment.",
+          );
+    } catch {
+      return unavailable(response);
+    }
+  },
+);
 router.delete("/area-managers/:id", async (request, response) => {
   try {
-    const manager = await repository.deactivateManager(
+    const manager = await repository.removeManager(
       request.params.id,
       request.session.userId,
     );

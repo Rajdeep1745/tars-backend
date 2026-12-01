@@ -16,7 +16,8 @@ describe("administration overview", () => {
           {
             activeViolationTypes: 3,
             scheduledFines: 1,
-            areaManagers: 2,
+            assignedManagers: 2,
+            scheduledManagers: 1,
             deactivatedViolationTypes: 1,
           },
         ],
@@ -37,6 +38,12 @@ describe("administration overview", () => {
       expect(sql).toMatch(/is_active AND fine_effective_from <= CURRENT_DATE/);
       expect(sql).toMatch(/is_active AND fine_effective_from > CURRENT_DATE/);
       expect(sql).toMatch(/WHERE NOT is_active/);
+      expect(sql).toMatch(/count\(\*\)::int FROM area_manager_assignments/);
+      expect(sql).toMatch(/active_from > CURRENT_DATE/);
+      expect(result.assignmentSummary).toEqual({
+        assigned: "2",
+        scheduled: "1",
+      });
       expect(result.metrics).toEqual([
         {
           label: "Active violation types",
@@ -48,7 +55,11 @@ describe("administration overview", () => {
           value: "1",
           detail: "Future effective dates",
         },
-        { label: "Area managers", value: "2", detail: "Provisioned accounts" },
+        {
+          label: "Area managers",
+          value: "2",
+          detail: "Managers with an area assigned",
+        },
         {
           label: "Deactivated violation types",
           value: "1",

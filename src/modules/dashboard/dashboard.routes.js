@@ -1,6 +1,10 @@
 const express = require("express");
 const { success, failure } = require("../../shared/http");
-const { authenticate, allowRoles } = require("../auth/auth.middleware");
+const {
+  authenticate,
+  allowRoles,
+  verifyAccount,
+} = require("../auth/auth.middleware");
 const administration = require("../administration/administration.repository");
 const manager = require("../manager/manager.repository");
 const owner = require("../owner/owner.repository");
@@ -12,6 +16,7 @@ router.get(
   "/staff",
   authenticate,
   allowRoles("system_admin", "area_manager", "police_officer"),
+  verifyAccount,
   async (request, response) => {
     try {
       if (request.session.role === "system_admin")
@@ -46,6 +51,7 @@ router.get(
   "/owner",
   authenticate,
   allowRoles("vehicle_owner"),
+  verifyAccount,
   async (request, response) => {
     try {
       return success(

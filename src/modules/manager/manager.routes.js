@@ -1,12 +1,16 @@
 const express = require("express");
 const { z } = require("zod");
 const { success, failure } = require("../../shared/http");
-const { authenticate, allowRoles } = require("../auth/auth.middleware");
+const {
+  authenticate,
+  allowRoles,
+  verifyAccount,
+} = require("../auth/auth.middleware");
 const repository = require("./manager.repository");
 const ownerRepository = require("../owner/owner.repository");
 
 const router = express.Router();
-router.use(authenticate, allowRoles("area_manager"));
+router.use(authenticate, allowRoles("area_manager"), verifyAccount);
 
 function parse(schema, request, response) {
   const result = schema.safeParse(request.body);
@@ -74,15 +78,17 @@ router.post("/officers", async (request, response) => {
   const body = parse(
     z.object({
       name: z.string().min(3),
-      email: z.string().email(),
-      password: z.string().min(12),
+      mobile: z.string().regex(/^\d{10}$/),
     }),
     request,
     response,
   );
   if (!body) return;
   try {
-    const officer = await repository.createOfficer(body, request.session.userId);
+    const officer = await repository.createOfficer(
+      body,
+      request.session.userId,
+    );
     return officer
       ? success(response.status(201), officer)
       : failure(
@@ -96,24 +102,15 @@ router.post("/officers", async (request, response) => {
       ? failure(
           response,
           409,
-          "EMAIL_EXISTS",
-          "An account already uses that email address.",
+          "MOBILE_EXISTS",
+          "An account already uses that mobile number.",
         )
       : unavailable(response);
   }
 });
 router.patch("/officers/:id", async (request, response) => {
   if (!(await requireScope(request, response))) return;
-  const body = parse(
-    z
-      .object({
-        name: z.string().min(3).optional(),
-        isActive: z.boolean().optional(),
-      })
-      .refine((value) => value.name || typeof value.isActive === "boolean"),
-    request,
-    response,
-  );
+  const body = parse(z.object({ name: z.string().min(3) }), request, response);
   if (!body) return;
   try {
     const officer = await repository.updateOfficer(
@@ -194,25 +191,36 @@ router.get("/appeals", async (request, response) => {
     return unavailable(response, "Appeals are temporarily unavailable.");
   }
 });
-router.get("/appeals/:appealId/evidence/:evidenceId", async (request, response) => {
-  if (!(await requireScope(request, response))) return;
-  try {
-    const evidence = await ownerRepository.getManagerAppealEvidence(
-      request.session.userId,
-      request.params.appealId,
-      request.params.evidenceId,
-    );
-    if (!evidence)
-      return failure(response, 404, "EVIDENCE_NOT_FOUND", "Evidence is outside your jurisdiction.");
-    response.setHeader("Content-Type", evidence.type);
-    const safeFileName = String(evidence.name).replace(/[\r\n"]/g, "");
-    response.setHeader("Content-Disposition", `inline; filename="${safeFileName}"`);
-    response.setHeader("X-Content-Type-Options", "nosniff");
-    return response.send(evidence.content);
-  } catch {
-    return unavailable(response, "Evidence is temporarily unavailable.");
-  }
-});
+router.get(
+  "/appeals/:appealId/evidence/:evidenceId",
+  async (request, response) => {
+    if (!(await requireScope(request, response))) return;
+    try {
+      const evidence = await ownerRepository.getManagerAppealEvidence(
+        request.session.userId,
+        request.params.appealId,
+        request.params.evidenceId,
+      );
+      if (!evidence)
+        return failure(
+          response,
+          404,
+          "EVIDENCE_NOT_FOUND",
+          "Evidence is outside your jurisdiction.",
+        );
+      response.setHeader("Content-Type", evidence.type);
+      const safeFileName = String(evidence.name).replace(/[\r\n"]/g, "");
+      response.setHeader(
+        "Content-Disposition",
+        `inline; filename="${safeFileName}"`,
+      );
+      response.setHeader("X-Content-Type-Options", "nosniff");
+      return response.send(evidence.content);
+    } catch {
+      return unavailable(response, "Evidence is temporarily unavailable.");
+    }
+  },
+);
 router.patch("/appeals/:id/status", async (request, response) => {
   if (!(await requireScope(request, response))) return;
   const body = parse(

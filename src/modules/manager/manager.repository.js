@@ -4,9 +4,9 @@ async function findScope(managerId, client = requireDatabase()) {
   const { rows } = await client.query(
     `SELECT u.id AS "managerId", u.display_name AS "managerName",
             a.id, a.name, assignment.active_from AS "activeFrom"
-       FROM users u JOIN area_manager_assignments assignment ON assignment.manager_id=u.id AND assignment.active_to IS NULL
+       FROM users u JOIN area_manager_assignments assignment ON assignment.manager_id=u.id AND assignment.active_from <= CURRENT_DATE
        JOIN areas a ON a.id=assignment.area_id AND a.is_active
-      WHERE u.id=$1 AND u.is_active ORDER BY assignment.active_from DESC LIMIT 1`,
+      WHERE u.id=$1 AND u.role='area_manager' ORDER BY assignment.active_from DESC LIMIT 1`,
     [managerId],
   );
   return rows[0] ?? null;
@@ -14,13 +14,13 @@ async function findScope(managerId, client = requireDatabase()) {
 
 async function listOfficers(managerId, query = "") {
   const { rows } = await requireDatabase().query(
-    `SELECT u.id, u.display_name AS name, u.email, u.is_active AS "isActive",
+    `SELECT u.id, u.display_name AS name, u.mobile,
             a.id AS "areaId", a.name AS area, assignment.active_from AS "assignedAt",
             assignment.created_at AS "updatedAt"
        FROM users u JOIN officer_area_assignments assignment ON assignment.officer_id=u.id AND assignment.active_to IS NULL
        JOIN areas a ON a.id=assignment.area_id
-       JOIN area_manager_assignments manager_assignment ON manager_assignment.area_id=a.id AND manager_assignment.manager_id=$1 AND manager_assignment.active_to IS NULL
-      WHERE ($2='' OR lower(u.display_name || ' ' || u.email) LIKE '%' || lower($2) || '%')
+       JOIN area_manager_assignments manager_assignment ON manager_assignment.area_id=a.id AND manager_assignment.manager_id=$1 AND manager_assignment.active_from <= CURRENT_DATE
+      WHERE ($2='' OR lower(u.display_name || ' ' || u.mobile) LIKE '%' || lower($2) || '%')
       ORDER BY u.display_name`,
     [managerId, query],
   );
@@ -31,21 +31,12 @@ async function createOfficer(input, managerId) {
   return transaction(async (client) => {
     const scope = await findScope(managerId, client);
     if (!scope) return null;
-    const role = await client.query(
-      "SELECT id FROM roles WHERE code='police_officer' FOR SHARE",
-    );
-    if (!role.rowCount)
-      throw new Error("The police_officer role has not been seeded.");
     const { rows } = await client.query(
-      `INSERT INTO users (email,password_hash,display_name) VALUES (lower($1),crypt($2,gen_salt('bf')),$3)
-       RETURNING id,display_name AS name,email,is_active AS "isActive"`,
-      [input.email, input.password, input.name],
+      `INSERT INTO users (mobile,display_name,role) VALUES ($1,$2,'police_officer')
+       RETURNING id,display_name AS name,mobile`,
+      [input.mobile, input.name],
     );
     const officer = rows[0];
-    await client.query(
-      "INSERT INTO user_roles (user_id,role_id) VALUES ($1,$2)",
-      [officer.id, role.rows[0].id],
-    );
     const assignment = await client.query(
       `INSERT INTO officer_area_assignments (officer_id,area_id,manager_id,active_from)
        VALUES ($1,$2,$3,CURRENT_DATE) RETURNING active_from AS "assignedAt",created_at AS "updatedAt"`,
@@ -72,25 +63,16 @@ async function updateOfficer(id, input, managerId) {
   return transaction(async (client) => {
     const scoped = await client.query(
       `SELECT u.id FROM users u JOIN officer_area_assignments oa ON oa.officer_id=u.id AND oa.active_to IS NULL
-       JOIN area_manager_assignments ma ON ma.area_id=oa.area_id AND ma.manager_id=$2 AND ma.active_to IS NULL
+       JOIN area_manager_assignments ma ON ma.area_id=oa.area_id AND ma.manager_id=$2 AND ma.active_from <= CURRENT_DATE
        WHERE u.id=$1 FOR UPDATE OF u`,
       [id, managerId],
     );
     if (!scoped.rowCount) return null;
     await client.query(
-      `UPDATE users SET display_name=COALESCE($2,display_name),is_active=COALESCE($3,is_active),updated_at=now() WHERE id=$1`,
-      [id, input.name, input.isActive],
+      `UPDATE users SET display_name=$2,updated_at=now() WHERE id=$1`,
+      [id, input.name],
     );
-    await audit(
-      client,
-      managerId,
-      input.isActive === false
-        ? "POLICE_OFFICER_DEACTIVATED"
-        : "POLICE_OFFICER_UPDATED",
-      "user",
-      id,
-      {},
-    );
+    await audit(client, managerId, "POLICE_OFFICER_UPDATED", "user", id, {});
     const officers = await listOfficersWithClient(client, managerId, id);
     return officers[0] ?? null;
   });
@@ -102,10 +84,10 @@ async function listAssignments(managerId) {
             assignment.manager_id AS "managerId", assignment.active_from AS "activeFrom",
             assignment.active_to AS "activeTo", assignment.active_to IS NULL AS active,
             assignment.created_at AS "createdAt",
-            json_build_object('id',u.id,'name',u.display_name,'email',u.email,'isActive',u.is_active,'areaId',a.id,'area',a.name) AS officer
+            json_build_object('id',u.id,'name',u.display_name,'mobile',u.mobile,'areaId',a.id,'area',a.name) AS officer
        FROM officer_area_assignments assignment JOIN users u ON u.id=assignment.officer_id
        JOIN areas a ON a.id=assignment.area_id
-       JOIN area_manager_assignments ma ON ma.area_id=a.id AND ma.manager_id=$1 AND ma.active_to IS NULL
+       JOIN area_manager_assignments ma ON ma.area_id=a.id AND ma.manager_id=$1 AND ma.active_from <= CURRENT_DATE
       ORDER BY assignment.created_at DESC`,
     [managerId],
   );
@@ -117,8 +99,7 @@ async function assignOfficer(input, managerId) {
     const scope = await findScope(managerId, client);
     if (!scope || scope.id !== input.areaId) return null;
     const officer = await client.query(
-      `SELECT u.id FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id
-       WHERE u.id=$1 AND r.code='police_officer' FOR UPDATE OF u`,
+      `SELECT u.id FROM users u WHERE u.id=$1 AND u.role='police_officer' FOR UPDATE OF u`,
       [input.officerId],
     );
     if (!officer.rowCount) return null;
@@ -132,8 +113,7 @@ async function assignOfficer(input, managerId) {
     if (!canAssignOfficer(existingAssignment.rows[0]?.areaId, scope.id))
       return null;
     await client.query(
-      `UPDATE officer_area_assignments SET active_to=CURRENT_DATE
-        WHERE officer_id=$1 AND area_id=$2 AND active_to IS NULL`,
+      "DELETE FROM officer_area_assignments WHERE officer_id=$1 AND area_id=$2",
       [input.officerId, scope.id],
     );
     const { rows } = await client.query(
@@ -261,8 +241,8 @@ async function overview(managerId) {
         value: `₹${Number(report.summary.outstanding).toFixed(2)}`,
       },
       {
-        label: "Active officers",
-        value: String(officers.filter((item) => item.isActive).length),
+        label: "Assigned officers",
+        value: String(officers.length),
       },
       {
         label: "Appeals awaiting review",
@@ -275,10 +255,10 @@ async function overview(managerId) {
 
 async function listOfficersWithClient(client, managerId, officerId) {
   const { rows } = await client.query(
-    `SELECT u.id,u.display_name AS name,u.email,u.is_active AS "isActive",a.id AS "areaId",a.name AS area,
+    `SELECT u.id,u.display_name AS name,u.mobile,a.id AS "areaId",a.name AS area,
             oa.active_from AS "assignedAt",oa.created_at AS "updatedAt"
        FROM users u JOIN officer_area_assignments oa ON oa.officer_id=u.id AND oa.active_to IS NULL
-       JOIN areas a ON a.id=oa.area_id JOIN area_manager_assignments ma ON ma.area_id=a.id AND ma.manager_id=$1 AND ma.active_to IS NULL
+       JOIN areas a ON a.id=oa.area_id JOIN area_manager_assignments ma ON ma.area_id=a.id AND ma.manager_id=$1 AND ma.active_from <= CURRENT_DATE
       WHERE u.id=$2`,
     [managerId, officerId],
   );

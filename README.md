@@ -25,7 +25,7 @@ You need Node.js 20 or newer, npm, and PostgreSQL with permission to enable `pgc
    npm run dev
    ```
 
-5. Check `http://localhost:4000/api/health`. Start the [frontend](https://github.com/Rajdeep1745/tars-frontend#run-locally) separately to use the app in a browser. The frontend's `NEXT_PUBLIC_API_URL` must point to `http://localhost:4000/api` when using the default API port.
+5. Check `http://localhost:4000/api/health`. `npm run dev` uses `nodemon` to restart the API after backend source changes. You can also start both services from the sibling `tars-frontend` folder with `npm run both` after installing dependencies in both folders. The frontend's `NEXT_PUBLIC_API_URL` must point to `http://localhost:4000/api` when using the default API port.
 
 The API checks PostgreSQL connectivity before listening. If startup fails, check `DATABASE_URL`, that PostgreSQL is running, and that the `tars` database exists.
 
@@ -41,21 +41,33 @@ psql -U postgres -d tars -v ON_ERROR_STOP=1 -f db/pgadmin-setup.sql
 
 The files in `db/migrations` and `db/seeds` are retained for historical upgrades and reference. They are not part of fresh database setup. Do not run the demo setup against production.
 
+For an existing database, `db/migrations/009_unique_area_manager_areas.sql` adds the unique index that prevents two open manager assignments for one area. First resolve any existing duplicate open assignments; otherwise the index cannot be created. The admin manager screen shows the names holding each area and lets a system administrator remove stale assignments. The API also rejects new duplicate assignments before this migration is applied.
+
+`db/migrations/010_remove_user_active_status.sql` removes the user account status column. `db/migrations/011_unified_mobile_users.sql` adds a unique mobile and fixed text role to each user, remaps owner references to users, removes legacy identity tables and credentials, and deletes closed assignment rows. Both were applied to the local development database. Fresh databases use the consolidated setup script. Existing sessions must sign in again after migration.
+
+`db/migrations/012_bootstrap_admin_mobile.sql` reserves `0000000000` for the existing development administrator. `db/migrations/013_area_schedule_and_address.sql` adds `areas.address`, removes `area_manager_assignments.active_to`, and makes manager and area assignments unique across all rows. Apply these migrations in order to an existing database after checking for duplicate manager or area assignments. Existing areas receive an empty address and should be edited by an administrator to add their real address. Manager assignment status is calculated from `active_from`: future dates are scheduled; today and earlier dates are active. Reassignment replaces the previous row.
+
+`db/migrations/014_remove_development_auth_records.sql` drops `otp_challenges` and `login_attempts` from an existing database. Development sign-in now returns a random six-digit code on screen and verifies it using a five-minute encrypted challenge token; neither codes nor attempts are stored in PostgreSQL. A token cannot be revoked or marked used without server-side storage, so this flow is development-only. Production sign-in returns `OTP_UNAVAILABLE` until a delivery and verification service is integrated. Applying migration 014 removes any existing rows in those two tables.
+
 ## Demo sign-in
 
-The local setup creates these staff accounts with development password `Tars@2026`:
+The local setup creates these staff accounts. Each signs in with mobile and a one-time code shown only in development:
 
-| Role                 | Email                |
-| -------------------- | -------------------- |
-| System administrator | `admin@tars.local`   |
-| Area manager         | `manager@tars.local` |
-| Police officer       | `officer@tars.local` |
+| Role                 | Mobile       |
+| -------------------- | ------------ |
+| System administrator | `0000000000` |
+| Area manager         | `0000000004` |
+| Police officer       | `0000000005` |
 
-The setup also creates a vehicle owner with mobile `9876543210` and driving licence `KA01 20210001234`. Owner verification uses a fresh code per challenge and shows it on the sign-in screen only in development. SMS delivery is not integrated.
+The setup also creates a vehicle owner with mobile `9876543210` and driving licence `KA01 20210001234`. Owners must provide both mobile and licence before OTP. Development codes appear on the sign-in screen; SMS delivery is not integrated. Development staff numbers are placeholders and must be replaced before real delivery.
+
+For the first administrator sign-in, open `/staff/sign-in`, enter `0000000000`, then enter the one-time code shown on that page in development. Migration 012 changes an existing development administrator from `0000000009` to this bootstrap number. Production sign-in requires an SMS delivery provider and a reachable administrator number; the on-screen development code is disabled there.
 
 ## API and tests
 
 The active base path is `/api`. The app exposes role-scoped routes under `/api/admin`, `/api/manager`, and `/api/officer`, along with owner routes such as `/api/challans`, `/api/payments`, `/api/appeals`, and `/api/notifications`. Responses use `{ data }` on success and `{ error }` on failure. See the [project handover](https://github.com/Rajdeep1745/tars-frontend/blob/main/HANDOVER.md) for the route inventory and architecture notes.
+
+System administrators can list areas with `GET /api/admin/areas`, add one with `POST /api/admin/areas`, and edit its name, address, or status with `PATCH /api/admin/areas/:id`. The write bodies contain `name`, `address`, and boolean `isActive`. Assigned managers appear in the list response with a date-derived active or scheduled status. Manager assignments with a future `active_from` do not grant manager access until that date.
 
 ```bash
 npm test

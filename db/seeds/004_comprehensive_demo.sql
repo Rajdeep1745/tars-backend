@@ -1,71 +1,34 @@
--- DEVELOPMENT ONLY: run after migrations 001-003 and seeds 001-003.
--- This script is idempotent and adds isolated area, manager, officer and owner
--- records to exercise role and jurisdiction boundaries. Do not use in production.
+-- DEVELOPMENT ONLY: optional idempotent demo data for the unified mobile-user schema.
+-- The consolidated fresh setup already includes these records.
+-- Additional jurisdiction, payment, appeal, and notification scenarios.
 INSERT INTO
   areas (NAME)
 VALUES
   ('Mysuru Central'),
   ('Mysuru East'),
-  ('Bengaluru West') ON CONFLICT (NAME)
-DO NOTHING;
+  ('Bengaluru West')
+ON CONFLICT (NAME) DO NOTHING;
 
 INSERT INTO
-  users (email, password_hash, display_name)
+  users (mobile, role, display_name)
 VALUES
+  ('0000000001', 'area_manager', 'Meera Iyer'),
+  ('0000000003', 'area_manager', 'Rohan Das'),
   (
-    'manager.mysuru@tars.local',
-    crypt ('Tars@2026', gen_salt ('bf')),
-    'Meera Iyer'
-  ),
-  (
-    'manager.east@tars.local',
-    crypt ('Tars@2026', gen_salt ('bf')),
-    'Rohan Das'
-  ),
-  (
-    'officer.mysuru@tars.local',
-    crypt ('Tars@2026', gen_salt ('bf')),
+    '0000000006',
+    'police_officer',
     'Inspector Kavya Rao'
   ),
   (
-    'officer.east@tars.local',
-    crypt ('Tars@2026', gen_salt ('bf')),
+    '0000000007',
+    'police_officer',
     'Inspector Nikhil Sen'
   ),
-  ('owner.arun@tars.local', NULL, 'Arun Kumar'),
-  ('owner.sneha@tars.local', NULL, 'Sneha Bose') ON CONFLICT (email)
-DO
-UPDATE
+  ('9888800001', 'vehicle_owner', 'Arun Kumar'),
+  ('9888800002', 'vehicle_owner', 'Sneha Bose')
+ON CONFLICT (mobile) DO UPDATE
 SET
-  display_name = EXCLUDED.display_name,
-  is_active = TRUE;
-
-INSERT INTO
-  user_roles (user_id, role_id)
-SELECT
-  u.id,
-  r.id
-FROM
-  users u
-  JOIN roles r ON (
-    u.email IN (
-      'manager.mysuru@tars.local',
-      'manager.east@tars.local'
-    )
-    AND r.code = 'area_manager'
-  )
-  OR (
-    u.email IN (
-      'officer.mysuru@tars.local',
-      'officer.east@tars.local'
-    )
-    AND r.code = 'police_officer'
-  )
-  OR (
-    u.email IN ('owner.arun@tars.local', 'owner.sneha@tars.local')
-    AND r.code = 'vehicle_owner'
-  ) ON CONFLICT
-DO NOTHING;
+  display_name = EXCLUDED.display_name;
 
 INSERT INTO
   area_manager_assignments (manager_id, area_id, active_from)
@@ -76,11 +39,11 @@ SELECT
 FROM
   users u
   JOIN areas a ON (
-    u.email = 'manager.mysuru@tars.local'
+    u.mobile = '0000000001'
     AND a.name = 'Mysuru Central'
   )
   OR (
-    u.email = 'manager.east@tars.local'
+    u.mobile = '0000000003'
     AND a.name = 'Mysuru East'
   )
 WHERE
@@ -91,7 +54,6 @@ WHERE
       area_manager_assignments ama
     WHERE
       ama.manager_id = u.id
-      AND ama.active_to IS NULL
   );
 
 INSERT INTO
@@ -104,19 +66,19 @@ SELECT
 FROM
   users officer
   JOIN users manager ON (
-    officer.email = 'officer.mysuru@tars.local'
-    AND manager.email = 'manager.mysuru@tars.local'
+    officer.mobile = '0000000006'
+    AND manager.mobile = '0000000001'
   )
   OR (
-    officer.email = 'officer.east@tars.local'
-    AND manager.email = 'manager.east@tars.local'
+    officer.mobile = '0000000007'
+    AND manager.mobile = '0000000003'
   )
   JOIN areas AREA ON (
-    officer.email = 'officer.mysuru@tars.local'
+    officer.mobile = '0000000006'
     AND AREA.name = 'Mysuru Central'
   )
   OR (
-    officer.email = 'officer.east@tars.local'
+    officer.mobile = '0000000007'
     AND AREA.name = 'Mysuru East'
   )
 WHERE
@@ -131,23 +93,6 @@ WHERE
   );
 
 INSERT INTO
-  owners (user_id, mobile)
-SELECT
-  id,
-  CASE email
-    WHEN 'owner.arun@tars.local' THEN '9888800001'
-    ELSE '9888800002'
-  END
-FROM
-  users
-WHERE
-  email IN ('owner.arun@tars.local', 'owner.sneha@tars.local') ON CONFLICT (mobile)
-DO
-UPDATE
-SET
-  user_id = EXCLUDED.user_id;
-
-INSERT INTO
   driver_licences (owner_id, licence_number, expires_at)
 SELECT
   o.id,
@@ -157,18 +102,18 @@ SELECT
   END,
   DATE '2035-12-31'
 FROM
-  owners o
+  users o
 WHERE
-  o.mobile IN ('9888800001', '9888800002') ON CONFLICT (licence_number)
-DO NOTHING;
+  o.mobile IN ('9888800001', '9888800002')
+ON CONFLICT (licence_number) DO NOTHING;
 
 INSERT INTO
   vehicles (registration_number, make, model)
 VALUES
   ('KA09MN1001', 'Mahindra', 'XUV300'),
   ('KA09MN1002', 'TVS', 'Ntorq'),
-  ('KA09SN2001', 'Hyundai', 'i20') ON CONFLICT (registration_number)
-DO NOTHING;
+  ('KA09SN2001', 'Hyundai', 'i20')
+ON CONFLICT (registration_number) DO NOTHING;
 
 INSERT INTO
   owner_vehicles (owner_id, vehicle_id)
@@ -176,7 +121,7 @@ SELECT
   o.id,
   v.id
 FROM
-  owners o
+  users o
   JOIN vehicles v ON (
     o.mobile = '9888800001'
     AND v.registration_number IN ('KA09MN1001', 'KA09MN1002')
@@ -184,11 +129,17 @@ FROM
   OR (
     o.mobile = '9888800002'
     AND v.registration_number = 'KA09SN2001'
-  ) ON CONFLICT
-DO NOTHING;
+  )
+ON CONFLICT DO NOTHING;
 
 INSERT INTO
-  violation_types (code, NAME, description, fine_amount, fine_effective_from)
+  violation_types (
+    code,
+    NAME,
+    description,
+    fine_amount,
+    fine_effective_from
+  )
 VALUES
   (
     'PARK-NO',
@@ -217,8 +168,9 @@ VALUES
     'Vehicle document was expired at the time of inspection.',
     2000.00,
     DATE '2026-01-01'
-  ) ON CONFLICT (code)
-DO UPDATE SET
+  )
+ON CONFLICT (code) DO UPDATE
+SET
   fine_amount = EXCLUDED.fine_amount,
   fine_effective_from = EXCLUDED.fine_effective_from;
 
@@ -249,7 +201,7 @@ FROM
         'TARS-2026-009001',
         'KA09MN1001',
         'Mysuru Central',
-        'officer.mysuru@tars.local',
+        '0000000006',
         'Devaraja Market Junction',
         '2026-11-01T08:15:00Z',
         '1000.00',
@@ -259,7 +211,7 @@ FROM
         'TARS-2026-009002',
         'KA09MN1002',
         'Mysuru Central',
-        'officer.mysuru@tars.local',
+        '0000000006',
         'Sayyaji Rao Road',
         '2026-11-03T12:20:00Z',
         '500.00',
@@ -269,7 +221,7 @@ FROM
         'TARS-2026-009003',
         'KA09MN1001',
         'Mysuru Central',
-        'officer.mysuru@tars.local',
+        '0000000006',
         'KR Circle',
         '2026-11-08T17:40:00Z',
         '5000.00',
@@ -279,7 +231,7 @@ FROM
         'TARS-2026-009004',
         'KA09SN2001',
         'Mysuru East',
-        'officer.east@tars.local',
+        '0000000007',
         'Hebbal Industrial Area',
         '2026-11-05T09:35:00Z',
         '2000.00',
@@ -289,7 +241,7 @@ FROM
         'TARS-2026-009005',
         'KA09SN2001',
         'Mysuru East',
-        'officer.east@tars.local',
+        '0000000007',
         'Hunsur Road',
         '2026-11-10T15:10:00Z',
         '1000.00',
@@ -299,7 +251,7 @@ FROM
     number,
     registration,
     AREA,
-    officer_email,
+    officer_mobile,
     LOCATION,
     issued_at,
     amount,
@@ -307,8 +259,8 @@ FROM
   )
   JOIN vehicles v ON v.registration_number = DATA.registration
   JOIN areas a ON a.name = DATA.area
-  JOIN users u ON u.email = DATA.officer_email ON CONFLICT (challan_number)
-DO NOTHING;
+  JOIN users u ON u.mobile = DATA.officer_mobile
+ON CONFLICT (challan_number) DO NOTHING;
 
 INSERT INTO
   challan_violations (challan_id, violation_type_id, fine_snapshot)
@@ -367,8 +319,8 @@ FROM
         'successful'
       )
   ) AS DATA (number, reference, amount, status)
-  JOIN challans c ON c.challan_number = DATA.number ON CONFLICT (provider_reference)
-DO NOTHING;
+  JOIN challans c ON c.challan_number = DATA.number
+ON CONFLICT (provider_reference) DO NOTHING;
 
 INSERT INTO
   payment_events (payment_id, provider_event_id, status)
@@ -382,8 +334,8 @@ WHERE
   p.provider_reference IN (
     'PAY-2026-DEMO-MYSURU-001',
     'PAY-2026-DEMO-EAST-001'
-  ) ON CONFLICT (provider_event_id)
-DO NOTHING;
+  )
+ON CONFLICT (provider_event_id) DO NOTHING;
 
 INSERT INTO
   appeals (
@@ -417,9 +369,9 @@ FROM
         'under_review'
       )
   ) AS DATA (reference, mobile, challan_number, reason, status)
-  JOIN owners o ON o.mobile = DATA.mobile
-  JOIN challans c ON c.challan_number = DATA.challan_number ON CONFLICT (appeal_reference)
-DO NOTHING;
+  JOIN users o ON o.mobile = DATA.mobile
+  JOIN challans c ON c.challan_number = DATA.challan_number
+ON CONFLICT (appeal_reference) DO NOTHING;
 
 INSERT INTO
   appeal_status_history (appeal_id, status, note)
@@ -454,8 +406,8 @@ SELECT
 FROM
   challans c
 WHERE
-  c.challan_number = 'TARS-2026-009001' ON CONFLICT (storage_key)
-DO NOTHING;
+  c.challan_number = 'TARS-2026-009001'
+ON CONFLICT (storage_key) DO NOTHING;
 
 INSERT INTO
   appeal_evidence (appeal_id, evidence_file_id)
@@ -467,17 +419,11 @@ FROM
   CROSS JOIN evidence_files e
 WHERE
   a.appeal_reference = 'APL-2026-009001'
-  AND e.storage_key = 'demo/mysuru-central-evidence.jpg' ON CONFLICT
-DO NOTHING;
+  AND e.storage_key = 'demo/mysuru-central-evidence.jpg'
+ON CONFLICT DO NOTHING;
 
 INSERT INTO
-  notifications (
-    owner_id,
-    title,
-    message,
-    TYPE,
-    reference
-  )
+  notifications (owner_id, title, message, TYPE, reference)
 SELECT
   o.id,
   DATA.title,
@@ -508,14 +454,8 @@ FROM
         'appeal',
         'APL-2026-009002'
       )
-  ) AS DATA (
-    mobile,
-    title,
-    message,
-    TYPE,
-    reference
-  )
-  JOIN owners o ON o.mobile = DATA.mobile
+  ) AS DATA (mobile, title, message, TYPE, reference)
+  JOIN users o ON o.mobile = DATA.mobile
 WHERE
   NOT EXISTS (
     SELECT
@@ -546,25 +486,25 @@ FROM
   (
     VALUES
       (
-        'admin@tars.local',
+        '0000000009',
         'DEMO_REFERENCE_DATA_LOADED',
         'seed',
         '{"scope":"development"}'
       ),
       (
-        'manager.mysuru@tars.local',
+        '0000000001',
         'POLICE_OFFICER_ASSIGNED',
         'officer_area_assignment',
         '{"area":"Mysuru Central"}'
       ),
       (
-        'manager.east@tars.local',
+        '0000000003',
         'APPEAL_UNDER_REVIEW',
         'appeal',
         '{"area":"Mysuru East"}'
       )
-  ) AS DATA (email, ACTION, resource_type, context)
-  JOIN users u ON u.email = DATA.email
+  ) AS DATA (mobile, ACTION, resource_type, context)
+  JOIN users u ON u.mobile = DATA.mobile
 WHERE
   NOT EXISTS (
     SELECT

@@ -3,11 +3,6 @@ const crypto = require("crypto");
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const SESSION_ISSUER = "tars-api";
 const OTP_TTL_MS = 5 * 60 * 1000;
-const MAX_OTP_ATTEMPTS = 5;
-
-function hashOtp(value) {
-  return crypto.createHash("sha256").update(String(value)).digest("hex");
-}
 
 function safeEqual(left, right) {
   const a = Buffer.from(String(left));
@@ -78,8 +73,6 @@ function publicSession(session) {
 
 module.exports = {
   OTP_TTL_MS,
-  MAX_OTP_ATTEMPTS,
-  hashOtp,
   safeEqual,
   makeSession,
   verifyToken,

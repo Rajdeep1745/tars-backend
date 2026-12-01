@@ -5,11 +5,16 @@ async function overview() {
     `SELECT
        (SELECT count(*)::int FROM violation_types WHERE is_active AND fine_effective_from <= CURRENT_DATE) AS "activeViolationTypes",
        (SELECT count(*)::int FROM violation_types WHERE is_active AND fine_effective_from > CURRENT_DATE) AS "scheduledFines",
-       (SELECT count(*)::int FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE r.code='area_manager' AND u.is_active) AS "areaManagers",
+       (SELECT count(*)::int FROM area_manager_assignments) AS "assignedManagers",
+       (SELECT count(*)::int FROM area_manager_assignments WHERE active_from > CURRENT_DATE) AS "scheduledManagers",
        (SELECT count(*)::int FROM violation_types WHERE NOT is_active) AS "deactivatedViolationTypes"`,
   );
   const values = rows[0];
   return {
+    assignmentSummary: {
+      assigned: String(values.assignedManagers ?? 0),
+      scheduled: String(values.scheduledManagers ?? 0),
+    },
     metrics: [
       {
         label: "Active violation types",
@@ -23,8 +28,8 @@ async function overview() {
       },
       {
         label: "Area managers",
-        value: String(values.areaManagers),
-        detail: "Provisioned accounts",
+        value: String(values.assignedManagers),
+        detail: "Managers with an area assigned",
       },
       {
         label: "Deactivated violation types",
@@ -127,23 +132,62 @@ async function updateViolation(id, input, actorId) {
 
 async function listAreas() {
   const { rows } = await requireDatabase().query(
-    `SELECT id, name, is_active AS "isActive" FROM areas ORDER BY name`,
+    `SELECT a.id, a.name, a.address, a.is_active AS "isActive",
+            (SELECT COALESCE(json_agg(json_build_object(
+              'id', u.id, 'name', u.display_name,
+              'status', CASE WHEN assignment.active_from > CURRENT_DATE THEN 'scheduled' ELSE 'active' END
+            ) ORDER BY u.display_name), '[]'::json)
+               FROM area_manager_assignments assignment
+               JOIN users u ON u.id=assignment.manager_id
+              WHERE assignment.area_id=a.id
+            ) AS "assignedManagers"
+       FROM areas a ORDER BY a.name`,
   );
   return rows;
 }
 
+async function createArea(input, actorId) {
+  return transaction(async (client) => {
+    const { rows } = await client.query(
+      `INSERT INTO areas (name,address,is_active) VALUES ($1,$2,$3)
+       RETURNING id,name,address,is_active AS "isActive"`,
+      [input.name, input.address, input.isActive],
+    );
+    await audit(client, actorId, "AREA_CREATED", "area", rows[0].id, input);
+    return rows[0];
+  });
+}
+
+async function updateArea(id, input, actorId) {
+  return transaction(async (client) => {
+    const { rows } = await client.query(
+      `UPDATE areas SET name=$2,address=$3,is_active=$4,updated_at=NOW()
+       WHERE id=$1 RETURNING id,name,address,is_active AS "isActive"`,
+      [id, input.name, input.address, input.isActive],
+    );
+    if (!rows[0]) return null;
+    await audit(client, actorId, "AREA_UPDATED", "area", id, input);
+    return rows[0];
+  });
+}
+
 async function listManagers() {
   const { rows } = await requireDatabase().query(
-    `SELECT u.id, u.display_name AS name, u.email, u.is_active AS "isActive",
-            area.id AS "areaId", COALESCE(area.name, 'Unassigned') AS area
-       FROM users u JOIN user_roles ur ON ur.user_id=u.id
-       JOIN roles r ON r.id=ur.role_id AND r.code='area_manager'
+    `SELECT u.id, u.display_name AS name, u.mobile,
+            area.id AS "areaId", COALESCE(area.name, 'Unassigned') AS area,
+            to_char(area.active_from, 'YYYY-MM-DD') AS "activeFrom",
+            CASE WHEN area.id IS NULL THEN 'unassigned'
+                 WHEN area.active_from > CURRENT_DATE THEN 'scheduled'
+                 ELSE 'active' END AS status
+       FROM users u
        LEFT JOIN LATERAL (
-         SELECT a.id, a.name FROM area_manager_assignments assignment
+         SELECT a.id, a.name, assignment.active_from FROM area_manager_assignments assignment
          JOIN areas a ON a.id=assignment.area_id
-         WHERE assignment.manager_id=u.id AND assignment.active_to IS NULL
+         WHERE assignment.manager_id=u.id
          ORDER BY assignment.active_from DESC LIMIT 1
-       ) area ON true ORDER BY u.created_at DESC`,
+       ) area ON true
+      WHERE u.role='area_manager'
+      ORDER BY u.created_at DESC`,
   );
   return rows;
 }
@@ -151,31 +195,33 @@ async function listManagers() {
 async function createManager(input, actorId) {
   return transaction(async (client) => {
     const area = await client.query(
-      "SELECT id,name FROM areas WHERE id=$1 AND is_active FOR SHARE",
+      "SELECT id,name FROM areas WHERE id=$1 AND is_active FOR UPDATE",
       [input.areaId],
     );
     if (!area.rowCount) return { error: "INVALID_ASSIGNMENT" };
-    const role = await client.query(
-      "SELECT id FROM roles WHERE code='area_manager' FOR SHARE",
+    const occupied = await client.query(
+      `SELECT u.display_name AS name FROM area_manager_assignments assignment
+       JOIN users u ON u.id=assignment.manager_id
+       WHERE assignment.area_id=$1`,
+      [input.areaId],
     );
-    if (!role.rowCount)
-      throw new Error("The area_manager role has not been seeded.");
+    if (occupied.rowCount)
+      return {
+        error: "AREA_ALREADY_ASSIGNED",
+        assignedTo: occupied.rows.map((manager) => manager.name),
+      };
     const inserted = await client.query(
-      `INSERT INTO users (email,password_hash,display_name) VALUES (lower($1),crypt($2,gen_salt('bf')),$3)
-       RETURNING id,display_name AS name,email,is_active AS "isActive"`,
-      [input.email, input.password, input.name],
+      `INSERT INTO users (mobile,display_name,role) VALUES ($1,$2,'area_manager')
+       RETURNING id,display_name AS name,mobile`,
+      [input.mobile, input.name],
     );
     const manager = inserted.rows[0];
-    await client.query(
-      "INSERT INTO user_roles (user_id,role_id) VALUES ($1,$2)",
-      [manager.id, role.rows[0].id],
-    );
     await client.query(
       "INSERT INTO area_manager_assignments (manager_id,area_id,active_from) VALUES ($1,$2,CURRENT_DATE)",
       [manager.id, input.areaId],
     );
     await audit(client, actorId, "AREA_MANAGER_CREATED", "user", manager.id, {
-      email: manager.email,
+      mobile: manager.mobile,
       areaId: input.areaId,
     });
     return { ...manager, areaId: input.areaId, area: area.rows[0].name };
@@ -184,20 +230,41 @@ async function createManager(input, actorId) {
 
 async function assignManager(input, actorId) {
   return transaction(async (client) => {
-    const scoped = await client.query(
-      `SELECT u.id, u.display_name AS name, u.email, u.is_active AS "isActive", a.name AS area
-       FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id AND r.code='area_manager'
-       CROSS JOIN areas a WHERE u.id=$1 AND a.id=$2 AND a.is_active FOR UPDATE OF u`,
-      [input.managerId, input.areaId],
+    const area = await client.query(
+      "SELECT id,name FROM areas WHERE id=$1 AND is_active FOR UPDATE",
+      [input.areaId],
     );
-    if (!scoped.rowCount) return null;
+    if (!area.rowCount) return { error: "INVALID_ASSIGNMENT" };
+    const scoped = await client.query(
+      `SELECT u.id, u.display_name AS name, u.mobile
+       FROM users u WHERE u.id=$1 AND u.role='area_manager' FOR UPDATE OF u`,
+      [input.managerId],
+    );
+    if (!scoped.rowCount) return { error: "INVALID_ASSIGNMENT" };
+    const occupied = await client.query(
+      `SELECT u.display_name AS name FROM area_manager_assignments assignment
+       JOIN users u ON u.id=assignment.manager_id
+       WHERE assignment.area_id=$1
+         AND assignment.manager_id<>$2`,
+      [input.areaId, input.managerId],
+    );
+    if (occupied.rowCount)
+      return {
+        error: "AREA_ALREADY_ASSIGNED",
+        assignedTo: occupied.rows.map((manager) => manager.name),
+      };
     await client.query(
-      "UPDATE area_manager_assignments SET active_to=$2::date - 1 WHERE manager_id=$1 AND active_to IS NULL",
-      [input.managerId, input.activeFrom],
+      "DELETE FROM officer_area_assignments WHERE manager_id=$1",
+      [input.managerId],
+    );
+    await client.query(
+      "DELETE FROM area_manager_assignments WHERE manager_id=$1",
+      [input.managerId],
     );
     const { rows } = await client.query(
       `INSERT INTO area_manager_assignments (manager_id,area_id,active_from) VALUES ($1,$2,$3)
-       RETURNING id, manager_id AS "managerId", area_id AS "areaId", active_from AS "activeFrom", true AS active`,
+       RETURNING id, manager_id AS "managerId", area_id AS "areaId", active_from AS "activeFrom",
+         CASE WHEN active_from > CURRENT_DATE THEN 'scheduled' ELSE 'active' END AS status`,
       [input.managerId, input.areaId, input.activeFrom],
     );
     await audit(
@@ -210,26 +277,68 @@ async function assignManager(input, actorId) {
     );
     return {
       assignment: rows[0],
-      manager: { ...scoped.rows[0], areaId: input.areaId },
+      manager: {
+        ...scoped.rows[0],
+        areaId: input.areaId,
+        area: area.rows[0].name,
+      },
     };
   });
 }
 
-async function deactivateManager(id, actorId) {
+async function removeManagerAssignment(managerId, actorId) {
   return transaction(async (client) => {
     const { rows } = await client.query(
-      `UPDATE users u SET is_active=false, updated_at=now()
-       FROM user_roles ur JOIN roles r ON r.id=ur.role_id AND r.code='area_manager'
-       WHERE u.id=$1 AND ur.user_id=u.id RETURNING u.id,u.email`,
-      [id],
+      `DELETE FROM area_manager_assignments assignment
+        USING users u
+        WHERE assignment.manager_id=$1 AND u.id=assignment.manager_id
+          AND u.role='area_manager'
+        RETURNING assignment.id, assignment.area_id AS "areaId"`,
+      [managerId],
     );
     if (!rows[0]) return null;
     await client.query(
-      "UPDATE area_manager_assignments SET active_to=CURRENT_DATE WHERE manager_id=$1 AND active_to IS NULL",
+      "DELETE FROM officer_area_assignments WHERE manager_id=$1",
+      [managerId],
+    );
+    await audit(
+      client,
+      actorId,
+      "AREA_MANAGER_UNASSIGNED",
+      "area_manager_assignment",
+      rows[0].id,
+      { managerId, areaId: rows[0].areaId },
+    );
+    return rows[0];
+  });
+}
+
+async function removeManager(id, actorId) {
+  return transaction(async (client) => {
+    const scoped = await client.query(
+      "SELECT id,display_name FROM users WHERE id=$1 AND role='area_manager' FOR UPDATE",
       [id],
     );
-    await audit(client, actorId, "AREA_MANAGER_DEACTIVATED", "user", id, {
-      email: rows[0].email,
+    if (!scoped.rowCount) return null;
+    await client.query(
+      `UPDATE audit_logs SET context=jsonb_set(context,'{actorName}',to_jsonb($2::text),true)
+       WHERE actor_id=$1`,
+      [id, scoped.rows[0].display_name],
+    );
+    await client.query(
+      "DELETE FROM officer_area_assignments WHERE manager_id=$1",
+      [id],
+    );
+    await client.query(
+      "DELETE FROM area_manager_assignments WHERE manager_id=$1",
+      [id],
+    );
+    const { rows } = await client.query(
+      "DELETE FROM users WHERE id=$1 RETURNING id",
+      [id],
+    );
+    await audit(client, actorId, "AREA_MANAGER_REMOVED", "user", id, {
+      name: scoped.rows[0].display_name,
     });
     return rows[0];
   });
@@ -237,7 +346,7 @@ async function deactivateManager(id, actorId) {
 
 async function listAuditLogs(limit = 100) {
   const { rows } = await requireDatabase().query(
-    `SELECT logs.id, COALESCE(users.display_name, 'System') AS actor, logs.action,
+    `SELECT logs.id, COALESCE(users.display_name, logs.context->>'actorName', 'System') AS actor, logs.action,
             logs.resource_type AS "resourceType", logs.resource_id AS "resourceId",
             logs.context, logs.created_at AS "createdAt"
        FROM audit_logs logs LEFT JOIN users ON users.id=logs.actor_id
@@ -260,9 +369,12 @@ module.exports = {
   createViolation,
   updateViolation,
   listAreas,
+  createArea,
+  updateArea,
   listManagers,
   createManager,
   assignManager,
-  deactivateManager,
+  removeManagerAssignment,
+  removeManager,
   listAuditLogs,
 };

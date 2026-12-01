@@ -1,65 +1,98 @@
-const { transaction } = require("../../shared/db");
-const {
-  OTP_TTL_MS,
-  MAX_OTP_ATTEMPTS,
-  hashOtp,
-  safeEqual,
-} = require("./auth.service");
+const crypto = require("crypto");
+const { requireDatabase } = require("../../shared/db");
+const { OTP_TTL_MS, safeEqual } = require("./auth.service");
 
-async function createOwnerChallenge(owner, code) {
-  const expiresAt = new Date(Date.now() + OTP_TTL_MS);
-  return transaction(async (client) => {
-    const { rows } = await client.query(
-      `INSERT INTO otp_challenges (owner_id, code_hash, expires_at, attempts_remaining)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id AS "challengeId", expires_at AS "expiresAt", attempts_remaining AS "attemptsLeft"`,
-      [owner.id, hashOtp(code), expiresAt, MAX_OTP_ATTEMPTS],
-    );
-    return rows[0];
-  });
-}
-
-async function verifyOwnerChallenge(challengeId, otp) {
-  return transaction(async (client) => {
-    const { rows } = await client.query(
-      `SELECT challenge.id, challenge.code_hash AS "codeHash",
-              challenge.expires_at AS "expiresAt", challenge.consumed_at AS "consumedAt",
-              challenge.attempts_remaining AS "attemptsLeft", owner.id AS "ownerId",
-              owner.mobile, users.display_name AS name
-         FROM otp_challenges challenge
-         JOIN owners owner ON owner.id = challenge.owner_id
-         JOIN users ON users.id = owner.user_id AND users.is_active
-        WHERE challenge.id = $1 FOR UPDATE`,
-      [challengeId],
-    );
-    const challenge = rows[0];
-    if (
-      !challenge ||
-      challenge.consumedAt ||
-      challenge.attemptsLeft <= 0 ||
-      new Date(challenge.expiresAt).getTime() <= Date.now()
+function challengeKey() {
+  return crypto
+    .createHash("sha256")
+    .update(
+      `${process.env.SESSION_SECRET || "development-only-secret-change-me"}:otp`,
     )
-      return { error: "OTP_INVALID" };
-    if (!safeEqual(hashOtp(otp), challenge.codeHash)) {
-      const attemptsLeft = challenge.attemptsLeft - 1;
-      await client.query(
-        "UPDATE otp_challenges SET attempts_remaining = $2 WHERE id = $1",
-        [challengeId, attemptsLeft],
-      );
-      return { error: "OTP_INVALID", attemptsLeft };
-    }
-    await client.query(
-      "UPDATE otp_challenges SET consumed_at = now() WHERE id = $1",
-      [challengeId],
-    );
-    return {
-      owner: {
-        id: challenge.ownerId,
-        name: challenge.name,
-        mobile: challenge.mobile,
-      },
-    };
-  });
+    .digest();
 }
 
-module.exports = { createOwnerChallenge, verifyOwnerChallenge };
+function createChallenge(user, code) {
+  const expiresAt = new Date(Date.now() + OTP_TTL_MS);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", challengeKey(), iv);
+  const payload = JSON.stringify({
+    userId: user.id,
+    code,
+    expiresAt: expiresAt.getTime(),
+  });
+  const encrypted = Buffer.concat([
+    cipher.update(payload, "utf8"),
+    cipher.final(),
+  ]);
+  const challengeId = Buffer.concat([
+    iv,
+    cipher.getAuthTag(),
+    encrypted,
+  ]).toString("base64url");
+
+  return { challengeId, expiresAt: expiresAt.toISOString() };
+}
+
+function readChallenge(challengeId) {
+  try {
+    const token = Buffer.from(challengeId, "base64url");
+    if (token.length < 29) return null;
+    const decipher = crypto.createDecipheriv(
+      "aes-256-gcm",
+      challengeKey(),
+      token.subarray(0, 12),
+    );
+    decipher.setAuthTag(token.subarray(12, 28));
+    return JSON.parse(
+      Buffer.concat([
+        decipher.update(token.subarray(28)),
+        decipher.final(),
+      ]).toString("utf8"),
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function verifyChallenge(challengeId, otp) {
+  const challenge = readChallenge(challengeId);
+  if (
+    !challenge ||
+    typeof challenge.userId !== "string" ||
+    typeof challenge.code !== "string" ||
+    typeof challenge.expiresAt !== "number" ||
+    challenge.expiresAt <= Date.now() ||
+    !safeEqual(challenge.code, otp)
+  ) {
+    return { error: "OTP_INVALID" };
+  }
+
+  const { rows } = await requireDatabase().query(
+    `SELECT users.id AS "userId", users.mobile, users.display_name AS name, users.role,
+            area.name AS area
+       FROM users
+       LEFT JOIN LATERAL (
+         SELECT a.name FROM area_manager_assignments assignment
+         JOIN areas a ON a.id=assignment.area_id AND a.is_active
+         WHERE assignment.manager_id=users.id AND assignment.active_from <= CURRENT_DATE
+         LIMIT 1
+       ) area ON true
+      WHERE users.id=$1`,
+    [challenge.userId],
+  );
+  const user = rows[0];
+  if (!user || (user.role === "area_manager" && !user.area))
+    return { error: "OTP_INVALID" };
+
+  return {
+    user: {
+      id: user.userId,
+      name: user.name,
+      mobile: user.mobile,
+      role: user.role,
+      area: user.area,
+    },
+  };
+}
+
+module.exports = { createChallenge, verifyChallenge };

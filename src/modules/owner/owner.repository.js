@@ -5,7 +5,11 @@ function normaliseLicence(value) {
 }
 
 function isAllowedEvidenceType(type) {
-  return type === "application/pdf" || type === "image/png" || type.startsWith("video/");
+  return (
+    type === "application/pdf" ||
+    type === "image/png" ||
+    type.startsWith("video/")
+  );
 }
 
 function isValidEvidenceData(data, expectedSize) {
@@ -22,11 +26,10 @@ function canCreateAppeal(existingAppealCount) {
 
 async function findOwnerByIdentity(mobile, licenceNumber) {
   const { rows } = await requireDatabase().query(
-    `SELECT o.id, u.display_name AS name, o.mobile, dl.licence_number AS licence
-       FROM owners o
-       JOIN users u ON u.id = o.user_id AND u.is_active
-       JOIN driver_licences dl ON dl.owner_id = o.id
-      WHERE o.mobile = $1
+    `SELECT u.id, u.display_name AS name, u.mobile, dl.licence_number AS licence
+       FROM users u
+       JOIN driver_licences dl ON dl.owner_id = u.id
+      WHERE u.mobile = $1 AND u.role='vehicle_owner'
         AND upper(replace(dl.licence_number, ' ', '')) = $2
       LIMIT 1`,
     [mobile, normaliseLicence(licenceNumber)],
@@ -115,7 +118,10 @@ async function createAppeal(ownerId, { challanId, reason, evidence = [] }) {
       "INSERT INTO appeals (appeal_reference, owner_id, challan_id, reason, status) VALUES ('APL-' || to_char(CURRENT_DATE, 'YYYY') || '-' || lpad((SELECT (count(*) + 1)::text FROM appeals), 6, '0'), $1, $2, $3, 'submitted') RETURNING id, challan_id AS \"challanId\", appeal_reference AS reference, reason, status, submitted_at AS \"submittedAt\"",
       [ownerId, challanId, reason],
     );
-    const appeal = { ...inserted.rows[0], challanNumber: challan.rows[0].challanNumber };
+    const appeal = {
+      ...inserted.rows[0],
+      challanNumber: challan.rows[0].challanNumber,
+    };
     for (const file of evidence) {
       const stored = await client.query(
         `INSERT INTO evidence_files (file_name,mime_type,storage_key,content,byte_size)
@@ -161,7 +167,7 @@ async function listManagerAppeals(managerId) {
             COALESCE((SELECT json_agg(json_build_object('id',e.id,'name',e.file_name,'type',e.mime_type,'size',e.byte_size) ORDER BY e.created_at)
               FROM appeal_evidence ae JOIN evidence_files e ON e.id=ae.evidence_file_id
              WHERE ae.appeal_id=ap.id),'[]'::json) AS evidence
-       FROM appeals ap JOIN challans c ON c.id=ap.challan_id JOIN area_manager_assignments ama ON ama.area_id=c.area_id AND ama.active_to IS NULL
+       FROM appeals ap JOIN challans c ON c.id=ap.challan_id JOIN area_manager_assignments ama ON ama.area_id=c.area_id AND ama.active_from <= CURRENT_DATE
       WHERE ama.manager_id=$1 ORDER BY ap.submitted_at DESC`,
     [managerId],
   );
@@ -173,7 +179,7 @@ async function getManagerAppealEvidence(managerId, appealId, evidenceId) {
     `SELECT e.id,e.file_name AS name,e.mime_type AS type,e.content,e.byte_size AS size
        FROM evidence_files e JOIN appeal_evidence ae ON ae.evidence_file_id=e.id
        JOIN appeals ap ON ap.id=ae.appeal_id JOIN challans c ON c.id=ap.challan_id
-       JOIN area_manager_assignments ama ON ama.area_id=c.area_id AND ama.active_to IS NULL
+       JOIN area_manager_assignments ama ON ama.area_id=c.area_id AND ama.active_from <= CURRENT_DATE
       WHERE ama.manager_id=$1 AND ap.id=$2 AND e.id=$3`,
     [managerId, appealId, evidenceId],
   );
@@ -182,13 +188,13 @@ async function getManagerAppealEvidence(managerId, appealId, evidenceId) {
 
 async function ownerProfile(ownerId) {
   const { rows } = await requireDatabase().query(
-    `SELECT users.display_name AS name, owners.mobile,
+    `SELECT users.display_name AS name, users.mobile,
             licence.licence_number AS "licenceNumber"
-       FROM owners JOIN users ON users.id=owners.user_id
+       FROM users
        LEFT JOIN LATERAL (
-         SELECT licence_number FROM driver_licences WHERE owner_id=owners.id
+         SELECT licence_number FROM driver_licences WHERE owner_id=users.id
          ORDER BY created_at DESC LIMIT 1
-       ) licence ON true WHERE owners.id=$1`,
+       ) licence ON true WHERE users.id=$1 AND users.role='vehicle_owner'`,
     [ownerId],
   );
   return rows[0] ?? null;
@@ -288,7 +294,7 @@ async function applyPaymentCallback(input) {
       `SELECT p.id,p.challan_id AS "challanId",p.provider_reference AS reference,
               p.amount::text,p.status,o.id AS "ownerId"
        FROM payments p JOIN challans c ON c.id=p.challan_id
-       JOIN owner_vehicles ov ON ov.vehicle_id=c.vehicle_id JOIN owners o ON o.id=ov.owner_id
+       JOIN owner_vehicles ov ON ov.vehicle_id=c.vehicle_id JOIN users o ON o.id=ov.owner_id
        WHERE p.id=$1 FOR UPDATE OF p`,
       [input.paymentId],
     );
@@ -365,7 +371,7 @@ async function markAllNotificationsRead(ownerId) {
 async function updateManagerAppeal(managerId, appealId, { status, note }) {
   return transaction(async (client) => {
     const scoped = await client.query(
-      `SELECT ap.id, ap.owner_id AS "ownerId", ap.appeal_reference AS reference, ap.status FROM appeals ap JOIN challans c ON c.id=ap.challan_id JOIN area_manager_assignments ama ON ama.area_id=c.area_id AND ama.active_to IS NULL WHERE ap.id=$1 AND ama.manager_id=$2 FOR UPDATE`,
+      `SELECT ap.id, ap.owner_id AS "ownerId", ap.appeal_reference AS reference, ap.status FROM appeals ap JOIN challans c ON c.id=ap.challan_id JOIN area_manager_assignments ama ON ama.area_id=c.area_id AND ama.active_from <= CURRENT_DATE WHERE ap.id=$1 AND ama.manager_id=$2 FOR UPDATE`,
       [appealId, managerId],
     );
     if (!scoped.rowCount) return null;

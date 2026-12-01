@@ -1,22 +1,33 @@
 const express = require("express");
 const { z } = require("zod");
 const { success, failure } = require("../../shared/http");
-const { authenticate, allowRoles } = require("../auth/auth.middleware");
+const {
+  authenticate,
+  allowRoles,
+  verifyAccount,
+} = require("../auth/auth.middleware");
 const repository = require("./owner.repository");
 
 const router = express.Router();
-router.use(authenticate, allowRoles("vehicle_owner"));
+router.use(authenticate, allowRoles("vehicle_owner"), verifyAccount);
 const pageSchema = z.coerce.number().int().min(1).default(1);
 const limitSchema = z.coerce.number().int().min(1).max(50).default(20);
 const challanPaymentStatusSchema = z.enum(["pending", "paid"]);
 const MAX_EVIDENCE_BYTES = 15 * 1024 * 1024;
 const evidenceSchema = z.object({
   name: z.string().min(1).max(120),
-  type: z.string().refine(repository.isAllowedEvidenceType, "Only PDF, PNG and video evidence is allowed."),
+  type: z
+    .string()
+    .refine(
+      repository.isAllowedEvidenceType,
+      "Only PDF, PNG and video evidence is allowed.",
+    ),
   size: z.number().int().positive().max(MAX_EVIDENCE_BYTES),
-  data: z.string().min(4).max(Math.ceil((MAX_EVIDENCE_BYTES * 4) / 3) + 4),
+  data: z
+    .string()
+    .min(4)
+    .max(Math.ceil((MAX_EVIDENCE_BYTES * 4) / 3) + 4),
 });
-
 
 function ownerId(request) {
   return request.session.userId;
@@ -216,20 +227,21 @@ router.post("/appeals", async (request, response) => {
     .object({
       challanId: z.string().uuid(),
       reason: z.string().trim().min(20).max(2000),
-      evidence: z
-        .array(evidenceSchema)
-        .max(5)
-        .optional(),
+      evidence: z.array(evidenceSchema).max(5).optional(),
     })
     .safeParse(request.body);
   if (!parsed.success) return invalid(response, parsed);
   if (
     parsed.data.evidence?.some(
-      (file) =>
-        !repository.isValidEvidenceData(file.data, file.size),
+      (file) => !repository.isValidEvidenceData(file.data, file.size),
     )
   )
-    return failure(response, 400, "VALIDATION_ERROR", "Evidence file data is invalid.");
+    return failure(
+      response,
+      400,
+      "VALIDATION_ERROR",
+      "Evidence file data is invalid.",
+    );
   try {
     const result = await repository.createAppeal(ownerId(request), parsed.data);
     if (result.error === "CHALLAN_NOT_FOUND")

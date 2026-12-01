@@ -6,53 +6,29 @@ BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
-CREATE TABLE IF NOT EXISTS roles (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  code TEXT UNIQUE NOT NULL,
-  NAME TEXT NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
 CREATE TABLE IF NOT EXISTS users (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  email TEXT UNIQUE,
-  password_hash TEXT,
+  mobile TEXT UNIQUE NOT NULL CHECK (mobile ~ '^[0-9]{10}$'),
+  role TEXT NOT NULL CHECK (
+    role IN (
+      'system_admin',
+      'area_manager',
+      'police_officer',
+      'vehicle_owner'
+    )
+  ),
   display_name TEXT NOT NULL,
-  is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS user_roles (
-  user_id UUID NOT NULL REFERENCES users (id),
-  role_id UUID NOT NULL REFERENCES roles (id),
-  PRIMARY KEY (user_id, role_id)
 );
 
 CREATE TABLE IF NOT EXISTS areas (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   NAME TEXT UNIQUE NOT NULL,
+  address TEXT NOT NULL DEFAULT '',
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS login_attempts (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  identifier_hash TEXT NOT NULL,
-  attempted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  succeeded BOOLEAN NOT NULL,
-  ip_address INET
-);
-
-CREATE TABLE IF NOT EXISTS otp_challenges (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  owner_id UUID,
-  code_hash TEXT NOT NULL,
-  expires_at TIMESTAMPTZ NOT NULL,
-  consumed_at TIMESTAMPTZ,
-  attempts_remaining SMALLINT NOT NULL DEFAULT 5,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS violation_types (
@@ -72,13 +48,12 @@ CREATE TABLE IF NOT EXISTS area_manager_assignments (
   manager_id UUID NOT NULL REFERENCES users (id),
   area_id UUID NOT NULL REFERENCES areas (id),
   active_from DATE NOT NULL,
-  active_to DATE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS audit_logs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  actor_id UUID REFERENCES users (id),
+  actor_id UUID REFERENCES users (id) ON DELETE SET NULL,
   ACTION TEXT NOT NULL,
   resource_type TEXT NOT NULL,
   resource_id UUID,
@@ -86,19 +61,9 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS login_attempts_identifier_idx ON login_attempts (identifier_hash, attempted_at DESC);
-
 CREATE INDEX IF NOT EXISTS area_manager_assignment_active_idx ON area_manager_assignments (manager_id, active_from DESC);
 
 CREATE INDEX IF NOT EXISTS audit_logs_actor_created_idx ON audit_logs (actor_id, created_at DESC);
-
-CREATE TABLE IF NOT EXISTS owners (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID UNIQUE REFERENCES users (id),
-  mobile TEXT UNIQUE NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
 
 CREATE TABLE IF NOT EXISTS vehicles (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -110,7 +75,7 @@ CREATE TABLE IF NOT EXISTS vehicles (
 );
 
 CREATE TABLE IF NOT EXISTS owner_vehicles (
-  owner_id UUID NOT NULL REFERENCES owners (id),
+  owner_id UUID NOT NULL REFERENCES users (id),
   vehicle_id UUID NOT NULL REFERENCES vehicles (id),
   approved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (owner_id, vehicle_id)
@@ -118,7 +83,7 @@ CREATE TABLE IF NOT EXISTS owner_vehicles (
 
 CREATE TABLE IF NOT EXISTS driver_licences (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  owner_id UUID NOT NULL REFERENCES owners (id),
+  owner_id UUID NOT NULL REFERENCES users (id),
   licence_number TEXT UNIQUE NOT NULL,
   expires_at DATE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -174,7 +139,7 @@ CREATE TABLE IF NOT EXISTS payment_events (
 CREATE TABLE IF NOT EXISTS appeals (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   appeal_reference TEXT UNIQUE NOT NULL,
-  owner_id UUID NOT NULL REFERENCES owners (id),
+  owner_id UUID NOT NULL REFERENCES users (id),
   challan_id UUID NOT NULL REFERENCES challans (id),
   reason TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'submitted',
@@ -198,7 +163,7 @@ CREATE TABLE IF NOT EXISTS appeal_evidence (
 
 CREATE TABLE IF NOT EXISTS notifications (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  owner_id UUID NOT NULL REFERENCES owners (id),
+  owner_id UUID NOT NULL REFERENCES users (id),
   title TEXT NOT NULL,
   message TEXT NOT NULL,
   TYPE TEXT NOT NULL,
@@ -217,24 +182,13 @@ CREATE TABLE IF NOT EXISTS notification_deliveries (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'otp_challenges_owner_fk'
-  ) THEN
-    ALTER TABLE otp_challenges
-      ADD CONSTRAINT otp_challenges_owner_fk
-      FOREIGN KEY (owner_id) REFERENCES owners(id);
-  END IF;
-END $$;
-
 CREATE TABLE IF NOT EXISTS officer_area_assignments (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   officer_id UUID NOT NULL REFERENCES users (id),
   area_id UUID NOT NULL REFERENCES areas (id),
   manager_id UUID NOT NULL REFERENCES users (id),
   active_from DATE NOT NULL,
-  active_to DATE,
+  active_to DATE CHECK (active_to IS NULL),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -252,10 +206,6 @@ CREATE INDEX IF NOT EXISTS officer_assignment_area_idx ON officer_area_assignmen
 WHERE
   active_to IS NULL;
 
-CREATE INDEX IF NOT EXISTS otp_challenges_active_idx ON otp_challenges (id, expires_at)
-WHERE
-  consumed_at IS NULL;
-
 CREATE INDEX IF NOT EXISTS challans_vehicle_issued_idx ON challans (vehicle_id, issued_at DESC);
 
 CREATE INDEX IF NOT EXISTS payments_challan_status_idx ON payments (challan_id, status);
@@ -264,9 +214,9 @@ CREATE INDEX IF NOT EXISTS appeals_owner_submitted_idx ON appeals (owner_id, sub
 
 CREATE INDEX IF NOT EXISTS notifications_owner_created_idx ON notifications (owner_id, created_at DESC);
 
-CREATE UNIQUE INDEX IF NOT EXISTS area_manager_single_active_idx ON area_manager_assignments (manager_id)
-WHERE
-  active_to IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS area_manager_single_active_idx ON area_manager_assignments (manager_id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS area_manager_area_single_active_idx ON area_manager_assignments (area_id);
 
 CREATE UNIQUE INDEX IF NOT EXISTS appeal_single_active_idx ON appeals (challan_id)
 WHERE
@@ -333,60 +283,22 @@ CREATE INDEX IF NOT EXISTS document_verifications_vehicle_idx ON document_verifi
 CREATE INDEX IF NOT EXISTS challans_officer_issued_idx ON challans (officer_id, issued_at DESC);
 
 INSERT INTO
-  roles (code, NAME)
-VALUES
-  ('system_admin', 'System Administrator'),
-  ('area_manager', 'Area Manager'),
-  ('police_officer', 'Police Officer'),
-  ('vehicle_owner', 'Vehicle Owner')
-ON CONFLICT (code) DO NOTHING;
-
-INSERT INTO
   areas (NAME)
 VALUES
   ('Bengaluru Central')
 ON CONFLICT (NAME) DO NOTHING;
 
 INSERT INTO
-  users (email, password_hash, display_name)
+  users (mobile, role, display_name)
 VALUES
+  ('0000000000', 'system_admin', 'Ananya Rao'),
+  ('0000000004', 'area_manager', 'Vikram Menon'),
   (
-    'admin@tars.local',
-    crypt ('Tars@2026', gen_salt ('bf')),
-    'Ananya Rao'
-  ),
-  (
-    'manager@tars.local',
-    crypt ('Tars@2026', gen_salt ('bf')),
-    'Vikram Menon'
-  ),
-  (
-    'officer@tars.local',
-    crypt ('Tars@2026', gen_salt ('bf')),
+    '0000000005',
+    'police_officer',
     'Inspector Arjun Shah'
   )
-ON CONFLICT (email) DO NOTHING;
-
-INSERT INTO
-  user_roles (user_id, role_id)
-SELECT
-  users.id,
-  roles.id
-FROM
-  users
-  JOIN roles ON (
-    users.email = 'admin@tars.local'
-    AND roles.code = 'system_admin'
-  )
-  OR (
-    users.email = 'manager@tars.local'
-    AND roles.code = 'area_manager'
-  )
-  OR (
-    users.email = 'officer@tars.local'
-    AND roles.code = 'police_officer'
-  )
-ON CONFLICT DO NOTHING;
+ON CONFLICT (mobile) DO NOTHING;
 
 INSERT INTO
   area_manager_assignments (manager_id, area_id, active_from)
@@ -398,7 +310,7 @@ FROM
   users
   CROSS JOIN areas
 WHERE
-  users.email = 'manager@tars.local'
+  users.mobile = '0000000004'
   AND areas.name = 'Bengaluru Central'
   AND NOT EXISTS (
     SELECT
@@ -408,43 +320,16 @@ WHERE
     WHERE
       existing.manager_id = users.id
       AND existing.area_id = areas.id
-      AND existing.active_to IS NULL
   );
 
 -- Demo owner and vehicle records.
 INSERT INTO
-  users (email, display_name)
+  users (mobile, role, display_name)
 VALUES
-  ('priya.nair@tars.local', 'Priya Nair')
-ON CONFLICT (email) DO UPDATE
-SET
-  display_name = EXCLUDED.display_name;
-
-INSERT INTO
-  user_roles (user_id, role_id)
-SELECT
-  u.id,
-  r.id
-FROM
-  users u
-  CROSS JOIN roles r
-WHERE
-  u.email = 'priya.nair@tars.local'
-  AND r.code = 'vehicle_owner'
-ON CONFLICT DO NOTHING;
-
-INSERT INTO
-  owners (user_id, mobile)
-SELECT
-  id,
-  '9876543210'
-FROM
-  users
-WHERE
-  email = 'priya.nair@tars.local'
+  ('9876543210', 'vehicle_owner', 'Priya Nair')
 ON CONFLICT (mobile) DO UPDATE
 SET
-  user_id = EXCLUDED.user_id;
+  display_name = EXCLUDED.display_name;
 
 INSERT INTO
   driver_licences (owner_id, licence_number)
@@ -452,7 +337,7 @@ SELECT
   o.id,
   'KA01 20210001234'
 FROM
-  owners o
+  users o
 WHERE
   o.mobile = '9876543210'
 ON CONFLICT (licence_number) DO NOTHING;
@@ -470,7 +355,7 @@ SELECT
   o.id,
   v.id
 FROM
-  owners o
+  users o
   CROSS JOIN vehicles v
 WHERE
   o.mobile = '9876543210'
@@ -577,7 +462,7 @@ SELECT
   'The road signage was obscured by temporary construction works.',
   'under_review'
 FROM
-  owners o
+  users o
   JOIN challans c ON c.challan_number = 'TARS-2026-000185'
 WHERE
   o.mobile = '9876543210'
@@ -618,7 +503,7 @@ SELECT
   'The vehicle was parked only briefly while assisting a passenger.',
   'submitted'
 FROM
-  owners o
+  users o
   JOIN challans c ON c.challan_number = 'TARS-2026-000186'
 WHERE
   o.mobile = '9876543210'
@@ -692,8 +577,8 @@ FROM
   CROSS JOIN areas AREA
   CROSS JOIN users manager
 WHERE
-  officer.email = 'officer@tars.local'
-  AND manager.email = 'manager@tars.local'
+  officer.mobile = '0000000005'
+  AND manager.mobile = '0000000004'
   AND AREA.name = 'Bengaluru Central'
   AND NOT EXISTS (
     SELECT
@@ -713,7 +598,7 @@ SET
     FROM
       users
     WHERE
-      email = 'officer@tars.local'
+      mobile = '0000000005'
   ),
   LOCATION = COALESCE(LOCATION, 'Bengaluru Central')
 WHERE
@@ -748,61 +633,25 @@ VALUES
 ON CONFLICT (NAME) DO NOTHING;
 
 INSERT INTO
-  users (email, password_hash, display_name)
+  users (mobile, role, display_name)
 VALUES
+  ('0000000001', 'area_manager', 'Meera Iyer'),
+  ('0000000003', 'area_manager', 'Rohan Das'),
   (
-    'manager.mysuru@tars.local',
-    crypt ('Tars@2026', gen_salt ('bf')),
-    'Meera Iyer'
-  ),
-  (
-    'manager.east@tars.local',
-    crypt ('Tars@2026', gen_salt ('bf')),
-    'Rohan Das'
-  ),
-  (
-    'officer.mysuru@tars.local',
-    crypt ('Tars@2026', gen_salt ('bf')),
+    '0000000006',
+    'police_officer',
     'Inspector Kavya Rao'
   ),
   (
-    'officer.east@tars.local',
-    crypt ('Tars@2026', gen_salt ('bf')),
+    '0000000007',
+    'police_officer',
     'Inspector Nikhil Sen'
   ),
-  ('owner.arun@tars.local', NULL, 'Arun Kumar'),
-  ('owner.sneha@tars.local', NULL, 'Sneha Bose')
-ON CONFLICT (email) DO UPDATE
+  ('9888800001', 'vehicle_owner', 'Arun Kumar'),
+  ('9888800002', 'vehicle_owner', 'Sneha Bose')
+ON CONFLICT (mobile) DO UPDATE
 SET
-  display_name = EXCLUDED.display_name,
-  is_active = TRUE;
-
-INSERT INTO
-  user_roles (user_id, role_id)
-SELECT
-  u.id,
-  r.id
-FROM
-  users u
-  JOIN roles r ON (
-    u.email IN (
-      'manager.mysuru@tars.local',
-      'manager.east@tars.local'
-    )
-    AND r.code = 'area_manager'
-  )
-  OR (
-    u.email IN (
-      'officer.mysuru@tars.local',
-      'officer.east@tars.local'
-    )
-    AND r.code = 'police_officer'
-  )
-  OR (
-    u.email IN ('owner.arun@tars.local', 'owner.sneha@tars.local')
-    AND r.code = 'vehicle_owner'
-  )
-ON CONFLICT DO NOTHING;
+  display_name = EXCLUDED.display_name;
 
 INSERT INTO
   area_manager_assignments (manager_id, area_id, active_from)
@@ -813,11 +662,11 @@ SELECT
 FROM
   users u
   JOIN areas a ON (
-    u.email = 'manager.mysuru@tars.local'
+    u.mobile = '0000000001'
     AND a.name = 'Mysuru Central'
   )
   OR (
-    u.email = 'manager.east@tars.local'
+    u.mobile = '0000000003'
     AND a.name = 'Mysuru East'
   )
 WHERE
@@ -828,7 +677,6 @@ WHERE
       area_manager_assignments ama
     WHERE
       ama.manager_id = u.id
-      AND ama.active_to IS NULL
   );
 
 INSERT INTO
@@ -841,19 +689,19 @@ SELECT
 FROM
   users officer
   JOIN users manager ON (
-    officer.email = 'officer.mysuru@tars.local'
-    AND manager.email = 'manager.mysuru@tars.local'
+    officer.mobile = '0000000006'
+    AND manager.mobile = '0000000001'
   )
   OR (
-    officer.email = 'officer.east@tars.local'
-    AND manager.email = 'manager.east@tars.local'
+    officer.mobile = '0000000007'
+    AND manager.mobile = '0000000003'
   )
   JOIN areas AREA ON (
-    officer.email = 'officer.mysuru@tars.local'
+    officer.mobile = '0000000006'
     AND AREA.name = 'Mysuru Central'
   )
   OR (
-    officer.email = 'officer.east@tars.local'
+    officer.mobile = '0000000007'
     AND AREA.name = 'Mysuru East'
   )
 WHERE
@@ -868,22 +716,6 @@ WHERE
   );
 
 INSERT INTO
-  owners (user_id, mobile)
-SELECT
-  id,
-  CASE email
-    WHEN 'owner.arun@tars.local' THEN '9888800001'
-    ELSE '9888800002'
-  END
-FROM
-  users
-WHERE
-  email IN ('owner.arun@tars.local', 'owner.sneha@tars.local')
-ON CONFLICT (mobile) DO UPDATE
-SET
-  user_id = EXCLUDED.user_id;
-
-INSERT INTO
   driver_licences (owner_id, licence_number, expires_at)
 SELECT
   o.id,
@@ -893,7 +725,7 @@ SELECT
   END,
   DATE '2035-12-31'
 FROM
-  owners o
+  users o
 WHERE
   o.mobile IN ('9888800001', '9888800002')
 ON CONFLICT (licence_number) DO NOTHING;
@@ -912,7 +744,7 @@ SELECT
   o.id,
   v.id
 FROM
-  owners o
+  users o
   JOIN vehicles v ON (
     o.mobile = '9888800001'
     AND v.registration_number IN ('KA09MN1001', 'KA09MN1002')
@@ -992,7 +824,7 @@ FROM
         'TARS-2026-009001',
         'KA09MN1001',
         'Mysuru Central',
-        'officer.mysuru@tars.local',
+        '0000000006',
         'Devaraja Market Junction',
         '2026-11-01T08:15:00Z',
         '1000.00',
@@ -1002,7 +834,7 @@ FROM
         'TARS-2026-009002',
         'KA09MN1002',
         'Mysuru Central',
-        'officer.mysuru@tars.local',
+        '0000000006',
         'Sayyaji Rao Road',
         '2026-11-03T12:20:00Z',
         '500.00',
@@ -1012,7 +844,7 @@ FROM
         'TARS-2026-009003',
         'KA09MN1001',
         'Mysuru Central',
-        'officer.mysuru@tars.local',
+        '0000000006',
         'KR Circle',
         '2026-11-08T17:40:00Z',
         '5000.00',
@@ -1022,7 +854,7 @@ FROM
         'TARS-2026-009004',
         'KA09SN2001',
         'Mysuru East',
-        'officer.east@tars.local',
+        '0000000007',
         'Hebbal Industrial Area',
         '2026-11-05T09:35:00Z',
         '2000.00',
@@ -1032,7 +864,7 @@ FROM
         'TARS-2026-009005',
         'KA09SN2001',
         'Mysuru East',
-        'officer.east@tars.local',
+        '0000000007',
         'Hunsur Road',
         '2026-11-10T15:10:00Z',
         '1000.00',
@@ -1042,7 +874,7 @@ FROM
     number,
     registration,
     AREA,
-    officer_email,
+    officer_mobile,
     LOCATION,
     issued_at,
     amount,
@@ -1050,7 +882,7 @@ FROM
   )
   JOIN vehicles v ON v.registration_number = DATA.registration
   JOIN areas a ON a.name = DATA.area
-  JOIN users u ON u.email = DATA.officer_email
+  JOIN users u ON u.mobile = DATA.officer_mobile
 ON CONFLICT (challan_number) DO NOTHING;
 
 INSERT INTO
@@ -1160,7 +992,7 @@ FROM
         'under_review'
       )
   ) AS DATA (reference, mobile, challan_number, reason, status)
-  JOIN owners o ON o.mobile = DATA.mobile
+  JOIN users o ON o.mobile = DATA.mobile
   JOIN challans c ON c.challan_number = DATA.challan_number
 ON CONFLICT (appeal_reference) DO NOTHING;
 
@@ -1246,7 +1078,7 @@ FROM
         'APL-2026-009002'
       )
   ) AS DATA (mobile, title, message, TYPE, reference)
-  JOIN owners o ON o.mobile = DATA.mobile
+  JOIN users o ON o.mobile = DATA.mobile
 WHERE
   NOT EXISTS (
     SELECT
@@ -1277,25 +1109,25 @@ FROM
   (
     VALUES
       (
-        'admin@tars.local',
+        '0000000000',
         'DEMO_REFERENCE_DATA_LOADED',
         'seed',
         '{"scope":"development"}'
       ),
       (
-        'manager.mysuru@tars.local',
+        '0000000001',
         'POLICE_OFFICER_ASSIGNED',
         'officer_area_assignment',
         '{"area":"Mysuru Central"}'
       ),
       (
-        'manager.east@tars.local',
+        '0000000003',
         'APPEAL_UNDER_REVIEW',
         'appeal',
         '{"area":"Mysuru East"}'
       )
-  ) AS DATA (email, ACTION, resource_type, context)
-  JOIN users u ON u.email = DATA.email
+  ) AS DATA (mobile, ACTION, resource_type, context)
+  JOIN users u ON u.mobile = DATA.mobile
 WHERE
   NOT EXISTS (
     SELECT

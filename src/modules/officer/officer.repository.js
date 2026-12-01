@@ -35,7 +35,7 @@ async function findScope(officerId, client = requireDatabase()) {
     `SELECT u.id AS "officerId",u.display_name AS "officerName",a.id AS "areaId",a.name AS area
        FROM users u JOIN officer_area_assignments oa ON oa.officer_id=u.id AND oa.active_to IS NULL
        JOIN areas a ON a.id=oa.area_id AND a.is_active
-      WHERE u.id=$1 AND u.is_active LIMIT 1`,
+      WHERE u.id=$1 AND u.role='police_officer' LIMIT 1`,
     [officerId],
   );
   return rows[0] ?? null;
@@ -46,7 +46,7 @@ async function getVehicleByRegistration(officerId, registration) {
   if (!scope) return null;
   const { rows } = await requireDatabase().query(
     `SELECT v.id,v.registration_number AS registration,v.make,COALESCE(v.model,'Vehicle') AS model,
-            owner.display_name AS "ownerName",ownerRecord.mobile AS "ownerMobile",
+            owner.display_name AS "ownerName",owner.mobile AS "ownerMobile",
             COALESCE((SELECT count(*) FROM challans c WHERE c.vehicle_id=v.id AND c.payment_status <> 'paid'
               AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')),0)::int AS "pendingChallans",
             COALESCE((SELECT json_agg(json_build_object('type',d.document_type,'number',d.document_number,'validUntil',d.valid_until,'status',
@@ -56,7 +56,7 @@ async function getVehicleByRegistration(officerId, registration) {
               CASE WHEN dl.expires_at IS NOT NULL AND dl.expires_at < CURRENT_DATE THEN 'expired' ELSE 'available' END))
               FROM owner_vehicles ov JOIN driver_licences dl ON dl.owner_id=ov.owner_id WHERE ov.vehicle_id=v.id),'[]'::json) AS "driverLicences"
        FROM vehicles v LEFT JOIN owner_vehicles ov ON ov.vehicle_id=v.id
-       LEFT JOIN owners ownerRecord ON ownerRecord.id=ov.owner_id LEFT JOIN users owner ON owner.id=ownerRecord.user_id
+       LEFT JOIN users owner ON owner.id=ov.owner_id
       WHERE upper(replace(replace(v.registration_number,' ',''),'-',''))=$1 LIMIT 1`,
     [normaliseRegistration(registration)],
   );
@@ -159,7 +159,7 @@ async function createChallan(officerId, input) {
         [challan.id, file.name, file.type, file.data, file.size],
       );
     const owner = await client.query(
-      "SELECT o.id FROM owner_vehicles ov JOIN owners o ON o.id=ov.owner_id WHERE ov.vehicle_id=$1 LIMIT 1",
+      "SELECT owner.id FROM owner_vehicles ov JOIN users owner ON owner.id=ov.owner_id WHERE ov.vehicle_id=$1 LIMIT 1",
       [input.vehicleId],
     );
     if (owner.rowCount)

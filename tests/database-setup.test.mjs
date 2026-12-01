@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import dotenv from "dotenv";
 import pg from "pg";
 import { describe, expect, it } from "vitest";
@@ -12,9 +13,19 @@ describe("single-file development database setup", () => {
     const setup = await readFile(setupPath, "utf8");
 
     expect(setup).toMatch(/CREATE TABLE IF NOT EXISTS\s+vehicle_documents/i);
-    expect(setup).toMatch(/'admin@tars\.local'/);
-    expect(setup).toMatch(/'manager@tars\.local'/);
-    expect(setup).toMatch(/'officer@tars\.local'/);
+    expect(setup).toMatch(/address TEXT NOT NULL DEFAULT ''/);
+    expect(setup).not.toMatch(
+      /CREATE TABLE IF NOT EXISTS area_manager_assignments\s*\([^;]*active_to/i,
+    );
+    expect(setup).toMatch(/'0000000000',\s*'system_admin'/);
+    expect(setup).toMatch(/'0000000004',\s*'area_manager'/);
+    expect(setup).toMatch(/'0000000005',\s*'police_officer'/);
+    expect(setup).not.toMatch(
+      /CREATE TABLE IF NOT EXISTS\s+(roles|user_roles|owners)\b/i,
+    );
+    expect(setup).not.toMatch(
+      /CREATE TABLE IF NOT EXISTS\s+(otp_challenges|login_attempts)\b/i,
+    );
     expect(setup).toMatch(/'9876543210'/);
     expect(setup).toMatch(/'KA01 20210001234'/);
     expect(setup).toMatch(/INSERT INTO\s+officer_area_assignments/i);
@@ -73,24 +84,24 @@ describe("single-file development database setup", () => {
           });
 
           const officer = await client.query(`
-            SELECT officer.email, manager.email AS "managerEmail", area.name AS area
+            SELECT officer.mobile, manager.mobile AS "managerMobile", area.name AS area
               FROM users officer
               JOIN officer_area_assignments assignment ON assignment.officer_id = officer.id AND assignment.active_to IS NULL
               JOIN users manager ON manager.id = assignment.manager_id
               JOIN areas area ON area.id = assignment.area_id
-             WHERE officer.email = 'officer@tars.local'
+             WHERE officer.mobile = '0000000005'
           `);
           expect(officer.rows).toEqual([
             {
-              email: "officer@tars.local",
-              managerEmail: "manager@tars.local",
+              mobile: "0000000005",
+              managerMobile: "0000000004",
               area: "Bengaluru Central",
             },
           ]);
 
           const owner = await client.query(`
             SELECT licence.licence_number AS licence
-              FROM owners owner
+              FROM users owner
               JOIN driver_licences licence ON licence.owner_id = owner.id
              WHERE owner.mobile = '9876543210'
           `);
@@ -106,6 +117,159 @@ describe("single-file development database setup", () => {
               (SELECT count(*)::int FROM vehicle_documents) AS documents
           `);
           expect(secondCounts.rows[0]).toEqual(firstCounts.rows[0]);
+
+          const legacyTables = await client.query(`
+            SELECT table_name FROM information_schema.tables
+            WHERE table_schema='public' AND table_name IN ('owners','roles','user_roles')
+          `);
+          expect(legacyTables.rows).toEqual([]);
+
+          const legacyColumns = await client.query(`
+            SELECT column_name FROM information_schema.columns
+            WHERE table_name='users' AND column_name IN ('email','password_hash')
+          `);
+          expect(legacyColumns.rows).toEqual([]);
+          const assignmentColumns = await client.query(`
+            SELECT column_name FROM information_schema.columns
+            WHERE table_name='area_manager_assignments' AND column_name='active_to'
+          `);
+          expect(assignmentColumns.rows).toEqual([]);
+          const developmentAuthTables = await client.query(`
+            SELECT table_name FROM information_schema.tables
+            WHERE table_schema='public' AND table_name IN ('otp_challenges','login_attempts')
+          `);
+          expect(developmentAuthTables.rows).toEqual([]);
+
+          const oldDatabaseUrl = process.env.DATABASE_URL;
+          process.env.DATABASE_URL = databaseUrl.toString();
+          const require = createRequire(import.meta.url);
+          const database = require("../src/shared/db.js");
+          const administration = require("../src/modules/administration/administration.repository.js");
+          const staff = require("../src/modules/auth/staff.repository.js");
+          const authentication = require("../src/modules/auth/auth.repository.js");
+          const ownerRepository = require("../src/modules/owner/owner.repository.js");
+
+          try {
+            const admin = await staff.findByMobile("0000000000");
+            expect(admin.role).toBe("system_admin");
+            const challenge = await authentication.createChallenge(
+              admin,
+              "482913",
+            );
+            const verified = await authentication.verifyChallenge(
+              challenge.challengeId,
+              "482913",
+            );
+            expect(verified.user.role).toBe("system_admin");
+            expect(
+              await authentication.verifyChallenge(
+                challenge.challengeId,
+                "000000",
+              ),
+            ).toEqual({ error: "OTP_INVALID" });
+            expect(
+              await authentication.verifyChallenge(
+                `${challenge.challengeId}x`,
+                "482913",
+              ),
+            ).toEqual({ error: "OTP_INVALID" });
+
+            const verifiedOwner = await ownerRepository.findOwnerByIdentity(
+              "9876543210",
+              "KA01 20210001234",
+            );
+            expect(verifiedOwner.mobile).toBe("9876543210");
+            const ownerChallenge = await authentication.createChallenge(
+              verifiedOwner,
+              "719346",
+            );
+            const ownerSession = await authentication.verifyChallenge(
+              ownerChallenge.challengeId,
+              "719346",
+            );
+            expect(ownerSession.user.role).toBe("vehicle_owner");
+
+            const west = await client.query(
+              "SELECT id FROM areas WHERE name='Bengaluru West'",
+            );
+            const created = await administration.createManager(
+              {
+                name: "Deletion Test Manager",
+                mobile: "9999900000",
+                areaId: west.rows[0].id,
+              },
+              admin.id,
+            );
+            const newArea = await administration.createArea(
+              {
+                name: "Deletion Test Area",
+                address: "15 Test Road",
+                isActive: true,
+              },
+              admin.id,
+            );
+            const futureDate = new Date(Date.now() + 30 * 86400000)
+              .toISOString()
+              .slice(0, 10);
+            const scheduled = await administration.assignManager(
+              {
+                managerId: created.id,
+                areaId: newArea.id,
+                activeFrom: futureDate,
+              },
+              admin.id,
+            );
+            expect(scheduled.assignment.status).toBe("scheduled");
+            expect(await staff.findByMobile("9999900000")).toBeNull();
+            const areaRows = await administration.listAreas();
+            expect(
+              areaRows.find((area) => area.id === newArea.id),
+            ).toMatchObject({
+              address: "15 Test Road",
+              isActive: true,
+            });
+            const editedArea = await administration.updateArea(
+              newArea.id,
+              {
+                name: "Deletion Test Area",
+                address: "27 Updated Road",
+                isActive: false,
+              },
+              admin.id,
+            );
+            expect(editedArea).toMatchObject({
+              address: "27 Updated Road",
+              isActive: false,
+            });
+            const assignments = await client.query(
+              "SELECT area_id FROM area_manager_assignments WHERE manager_id=$1",
+              [created.id],
+            );
+            expect(assignments.rows).toEqual([{ area_id: newArea.id }]);
+
+            await administration.removeManagerAssignment(created.id, admin.id);
+            const removedAssignment = await client.query(
+              "SELECT 1 FROM area_manager_assignments WHERE manager_id=$1",
+              [created.id],
+            );
+            expect(removedAssignment.rowCount).toBe(0);
+
+            await administration.removeManager(created.id, admin.id);
+            const removedAccount = await client.query(
+              "SELECT 1 FROM users WHERE id=$1",
+              [created.id],
+            );
+            expect(removedAccount.rowCount).toBe(0);
+            const audit = await client.query(
+              "SELECT 1 FROM audit_logs WHERE resource_id=$1 AND action='AREA_MANAGER_REMOVED'",
+              [created.id],
+            );
+            expect(audit.rowCount).toBe(1);
+          } finally {
+            await database.requireDatabase().end();
+            if (oldDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+            else process.env.DATABASE_URL = oldDatabaseUrl;
+          }
         } finally {
           await client.end();
         }
