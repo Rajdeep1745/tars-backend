@@ -47,27 +47,48 @@ async function getVehicleByRegistration(officerId, registration) {
   if (!scope) return null;
   const { rows } = await requireDatabase().query(
     `SELECT v.id,v.registration_number AS registration,v.make,COALESCE(v.model,'Vehicle') AS model,
-            owner.display_name AS "ownerName",owner.mobile AS "ownerMobile",
+            owner.id AS "ownerId",owner.display_name AS "ownerName",owner.mobile AS "ownerMobile",
             COALESCE((SELECT count(*) FROM challans c WHERE c.vehicle_id=v.id AND c.payment_status <> 'paid'
-              AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')),0)::int AS "pendingChallans",
-            COALESCE((SELECT json_agg(json_build_object('type',d.document_type,'number',d.document_number,'validUntil',d.valid_until,'status',
-              CASE WHEN d.valid_until IS NOT NULL AND d.valid_until < CURRENT_DATE THEN 'expired' ELSE d.status END) ORDER BY d.document_type)
-              FROM vehicle_documents d WHERE d.vehicle_id=v.id),'[]'::json) AS documents,
-            COALESCE((SELECT json_agg(json_build_object('type','driving_licence','number',dl.licence_number,'validUntil',dl.expires_at,'status',
-              CASE WHEN dl.expires_at IS NOT NULL AND dl.expires_at < CURRENT_DATE THEN 'expired' ELSE 'available' END))
-              FROM owner_vehicles ov JOIN driver_licences dl ON dl.owner_id=ov.owner_id WHERE ov.vehicle_id=v.id),'[]'::json) AS "driverLicences"
+              AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')),0)::int AS "pendingChallans"
        FROM vehicles v LEFT JOIN owner_vehicles ov ON ov.vehicle_id=v.id
        LEFT JOIN users owner ON owner.id=ov.owner_id
       WHERE upper(replace(replace(v.registration_number,' ',''),'-',''))=$1 LIMIT 1`,
     [normaliseRegistration(registration)],
   );
   const vehicle = rows[0];
-  return vehicle
-    ? {
-        ...vehicle,
-        documents: [...vehicle.documents, ...vehicle.driverLicences],
-      }
-    : null;
+  if (!vehicle) return null;
+  const uploads = await requireDatabase().query(
+    `SELECT d.id,d.document_type AS type,d.custom_name AS label,
+            d.document_number AS number,d.valid_until AS "validUntil",
+            d.file_name AS "fileName",dv.note AS "verificationNote",
+            CASE WHEN dv.outcome IN ('issue_found','not_available') THEN dv.outcome
+                 WHEN d.valid_until < CURRENT_DATE THEN 'expired'
+                 ELSE 'available' END AS status
+       FROM owner_document_uploads d
+       LEFT JOIN document_verifications dv ON dv.document_id=d.id
+      WHERE d.vehicle_id=$1 OR (d.document_type='driving_licence' AND d.owner_id=$2)
+      ORDER BY CASE WHEN d.document_type='driving_licence' THEN 0 ELSE 1 END,
+               d.document_type,d.custom_name`,
+    [vehicle.id, vehicle.ownerId],
+  );
+  return {
+    ...vehicle,
+    documents: uploads.rows,
+  };
+}
+
+async function getVehicleDocumentFile(officerId, vehicleId, documentId) {
+  if (!(await findScope(officerId))) return null;
+  const { rows } = await requireDatabase().query(
+    `SELECT d.file_name AS name,d.mime_type AS type,d.content
+       FROM owner_document_uploads d
+      WHERE d.id=$2 AND (d.vehicle_id=$1 OR
+        (d.document_type='driving_licence' AND EXISTS (
+          SELECT 1 FROM owner_vehicles ov WHERE ov.vehicle_id=$1 AND ov.owner_id=d.owner_id
+        )))`,
+    [vehicleId, documentId],
+  );
+  return rows[0] ?? null;
 }
 
 async function verifyDocuments(officerId, vehicleId, verifications) {
@@ -79,15 +100,27 @@ async function verifyDocuments(officerId, vehicleId, verifications) {
       [vehicleId],
     );
     if (!vehicle.rowCount) return { error: "VEHICLE_NOT_FOUND" };
+    const documentIds = verifications.map((item) => item.documentId);
+    const available = await client.query(
+      `SELECT d.id FROM owner_document_uploads d
+        WHERE d.id=ANY($1::uuid[]) AND (d.vehicle_id=$2 OR
+          (d.document_type='driving_licence' AND EXISTS (
+            SELECT 1 FROM owner_vehicles ov
+             WHERE ov.owner_id=d.owner_id AND ov.vehicle_id=$2)))`,
+      [documentIds, vehicleId],
+    );
+    if (available.rowCount !== documentIds.length)
+      return { error: "DOCUMENT_NOT_FOUND" };
     for (const verification of verifications) {
       await client.query(
-        `INSERT INTO document_verifications (vehicle_id,officer_id,area_id,document_type,outcome,note)
-         VALUES ($1,$2,$3,$4,$5,$6)`,
+        `INSERT INTO document_verifications (document_id,officer_id,outcome,note)
+         VALUES ($1,$2,$3,$4)
+         ON CONFLICT (document_id) DO UPDATE SET
+           officer_id=EXCLUDED.officer_id,outcome=EXCLUDED.outcome,
+           note=EXCLUDED.note,verified_at=NOW()`,
         [
-          vehicleId,
+          verification.documentId,
           officerId,
-          scope.areaId,
-          verification.documentType,
           verification.outcome,
           verification.note || null,
         ],
@@ -227,6 +260,28 @@ async function vehicleHistory(
   return rows;
 }
 
+async function vehicleUnpaidChallans(officerId, vehicleId) {
+  if (!(await findScope(officerId))) return null;
+  const vehicle = await requireDatabase().query(
+    "SELECT id FROM vehicles WHERE id=$1",
+    [vehicleId],
+  );
+  if (!vehicle.rowCount) return { error: "VEHICLE_NOT_FOUND" };
+  const { rows } = await requireDatabase().query(
+    `SELECT c.id,c.challan_number AS number,c.issued_at AS "issuedAt",c.location,
+            c.total_amount::text AS total,c.payment_status AS "paymentStatus",
+            COALESCE(json_agg(COALESCE(vt.name,'Violation type unavailable'))
+              FILTER (WHERE cv.id IS NOT NULL),'[]'::json) AS violations
+       FROM challans c LEFT JOIN challan_violations cv ON cv.challan_id=c.id
+       LEFT JOIN violation_types vt ON vt.id=cv.violation_type_id
+      WHERE c.vehicle_id=$1 AND c.payment_status <> 'paid'
+        AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
+      GROUP BY c.id ORDER BY c.issued_at DESC`,
+    [vehicleId],
+  );
+  return rows;
+}
+
 async function overview(officerId) {
   const scope = await findScope(officerId);
   if (!scope) return null;
@@ -267,10 +322,12 @@ module.exports = {
   isAllowedEvidence,
   findScope,
   getVehicleByRegistration,
+  getVehicleDocumentFile,
   verifyDocuments,
   listViolationTypes,
   createChallan,
   listIssuedChallans,
   overview,
   vehicleHistory,
+  vehicleUnpaidChallans,
 };

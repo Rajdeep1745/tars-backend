@@ -116,6 +116,125 @@ router.post("/owner/start", async (request, response) => {
   }
 });
 
+const ownerSignupSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  mobile: z.string().regex(/^\d{10}$/),
+  licenceNumber: z
+    .string()
+    .trim()
+    .min(5)
+    .max(40)
+    .regex(/^[A-Za-z0-9 -]+$/),
+});
+
+router.post("/owner/signup/start", async (request, response) => {
+  const body = parse(ownerSignupSchema, request.body, response);
+  if (!body) return;
+  if (process.env.NODE_ENV === "production")
+    return failure(
+      response,
+      503,
+      "OTP_UNAVAILABLE",
+      "OTP delivery is not configured.",
+    );
+  try {
+    const existing = await ownerRepository.ownerIdentityExists(
+      body.mobile,
+      body.licenceNumber,
+    );
+    if (existing.mobile || existing.licence)
+      return failure(
+        response,
+        409,
+        "OWNER_EXISTS",
+        "An account already uses that mobile number or driving licence.",
+      );
+    const code = String(crypto.randomInt(100000, 1000000));
+    const challenge = authRepository.createRegistrationChallenge(
+      body.name,
+      body.mobile,
+      body.licenceNumber,
+      code,
+    );
+    return success(response, {
+      ...challenge,
+      delivery: "DEVELOPMENT",
+      demoCode: code,
+    });
+  } catch {
+    return failure(
+      response,
+      503,
+      "DATABASE_UNAVAILABLE",
+      "The owner account service is temporarily unavailable.",
+    );
+  }
+});
+
+router.post("/owner/signup/verify-otp", async (request, response) => {
+  const body = parse(
+    z.object({
+      challengeId: z.string().min(32).max(2048),
+      otp: z.string().regex(/^\d{6}$/),
+    }),
+    request.body,
+    response,
+  );
+  if (!body) return;
+  const identity = authRepository.verifyRegistrationChallenge(
+    body.challengeId,
+    body.otp,
+  );
+  if (!identity)
+    return failure(
+      response,
+      401,
+      "OTP_INVALID",
+      "That code is invalid or has expired. Please request a new code.",
+    );
+  try {
+    const result = await ownerRepository.registerOwner(
+      identity.name,
+      identity.mobile,
+      identity.licenceNumber,
+    );
+    if (result.error)
+      return failure(
+        response,
+        409,
+        result.error,
+        "An account already uses those details.",
+      );
+    const user = result.user;
+    const token = makeSession({
+      userId: user.id,
+      name: user.name,
+      role: user.role,
+      area: null,
+      kind: "owner",
+    });
+    response.cookie("tars_session", token, cookieOptions);
+    return success(response.status(201), {
+      user,
+      redirectTo: "/owner/vehicles",
+    });
+  } catch (error) {
+    if (error.code === "23505")
+      return failure(
+        response,
+        409,
+        "OWNER_EXISTS",
+        "An account already uses those details.",
+      );
+    return failure(
+      response,
+      503,
+      "DATABASE_UNAVAILABLE",
+      "The owner account could not be created.",
+    );
+  }
+});
+
 async function verifyOtp(request, response, expectedKind) {
   const body = parse(
     z.object({

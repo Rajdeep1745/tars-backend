@@ -27,7 +27,7 @@ app.use((request, response, next) => {
   );
   response.setHeader(
     "Access-Control-Allow-Methods",
-    "GET, POST, PATCH, DELETE, OPTIONS",
+    "GET, POST, PUT, PATCH, DELETE, OPTIONS",
   );
   if (request.method === "OPTIONS") return response.sendStatus(204);
   next();

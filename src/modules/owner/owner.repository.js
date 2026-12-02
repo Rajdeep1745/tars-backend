@@ -1,7 +1,7 @@
 const { requireDatabase, transaction } = require("../../shared/db");
 
 function normaliseLicence(value) {
-  return String(value).replace(/\s/g, "").toUpperCase();
+  return String(value).replace(/[\s-]/g, "").toUpperCase();
 }
 
 function isAllowedEvidenceType(type) {
@@ -30,11 +30,46 @@ async function findOwnerByIdentity(mobile, licenceNumber) {
        FROM users u
        JOIN driver_licences dl ON dl.owner_id = u.id
       WHERE u.mobile = $1 AND u.role='vehicle_owner'
-        AND upper(replace(dl.licence_number, ' ', '')) = $2
+        AND upper(replace(replace(dl.licence_number, ' ', ''), '-', '')) = $2
       LIMIT 1`,
     [mobile, normaliseLicence(licenceNumber)],
   );
   return rows[0] ?? null;
+}
+
+async function ownerIdentityExists(mobile, licenceNumber) {
+  const { rows } = await requireDatabase().query(
+    `SELECT EXISTS (SELECT 1 FROM users WHERE mobile=$1) AS mobile,
+            EXISTS (SELECT 1 FROM driver_licences
+              WHERE upper(replace(replace(licence_number, ' ', ''), '-', ''))=$2) AS licence`,
+    [mobile, normaliseLicence(licenceNumber)],
+  );
+  return rows[0];
+}
+
+async function registerOwner(name, mobile, licenceNumber) {
+  const normalizedLicence = normaliseLicence(licenceNumber);
+  return transaction(async (client) => {
+    const existing = await client.query(
+      `SELECT EXISTS (SELECT 1 FROM users WHERE mobile=$1) AS mobile,
+              EXISTS (SELECT 1 FROM driver_licences
+                WHERE upper(replace(replace(licence_number, ' ', ''), '-', ''))=$2) AS licence`,
+      [mobile, normalizedLicence],
+    );
+    if (existing.rows[0].mobile || existing.rows[0].licence)
+      return { error: "OWNER_EXISTS" };
+    const { rows } = await client.query(
+      `INSERT INTO users (mobile,role,display_name)
+       VALUES ($1,'vehicle_owner',$2)
+       RETURNING id,mobile,display_name AS name,role`,
+      [mobile, name],
+    );
+    await client.query(
+      "INSERT INTO driver_licences (owner_id,licence_number) VALUES ($1,$2)",
+      [rows[0].id, normalizedLicence],
+    );
+    return { user: rows[0] };
+  });
 }
 
 async function ownerDashboard(ownerId) {
@@ -45,8 +80,15 @@ async function ownerDashboard(ownerId) {
       [ownerId],
     ),
     pool.query(
-      `SELECT c.id, c.vehicle_id AS "vehicleId", c.challan_number AS number, c.issued_at AS "issuedAt", 'Bengaluru' AS location, c.total_amount::text AS total, c.payment_status AS "paymentStatus", '[]'::json AS violations
+      `SELECT c.id, c.vehicle_id AS "vehicleId", c.challan_number AS number, c.issued_at AS "issuedAt",
+              COALESCE(c.location,a.name,'Location unavailable') AS location,
+              c.total_amount::text AS total, c.payment_status AS "paymentStatus",
+              COALESCE((SELECT json_agg(json_build_object('type',COALESCE(vt.name,'Violation type unavailable'),
+                'amount',cv.fine_snapshot::text) ORDER BY cv.created_at)
+                FROM challan_violations cv LEFT JOIN violation_types vt ON vt.id=cv.violation_type_id
+                WHERE cv.challan_id=c.id),'[]'::json) AS violations
          FROM challans c JOIN owner_vehicles ov ON ov.vehicle_id=c.vehicle_id
+         LEFT JOIN areas a ON a.id=c.area_id
         WHERE ov.owner_id=$1
           AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
         ORDER BY c.issued_at DESC`,
@@ -271,10 +313,68 @@ async function startPayment(ownerId, challanId) {
   });
 }
 
+async function completeSimulatedPayment(ownerId, challanId) {
+  return transaction(async (client) => {
+    const challanResult = await client.query(
+      `SELECT c.id,c.challan_number AS number,c.total_amount AS amount,c.payment_status AS status
+         FROM challans c JOIN owner_vehicles ov ON ov.vehicle_id=c.vehicle_id
+        WHERE ov.owner_id=$1 AND c.id=$2
+          AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
+        FOR UPDATE OF c`,
+      [ownerId, challanId],
+    );
+    const challan = challanResult.rows[0];
+    if (!challan) return { error: "CHALLAN_NOT_FOUND" };
+    if (challan.status === "paid") return { error: "CHALLAN_ALREADY_PAID" };
+
+    const pending = await client.query(
+      `SELECT id FROM payments WHERE challan_id=$1 AND status IN ('pending','awaiting_confirmation')
+        ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+      [challanId],
+    );
+    const { rows } = pending.rowCount
+      ? await client.query(
+          `UPDATE payments SET status='successful',updated_at=NOW() WHERE id=$1
+            RETURNING id,challan_id AS "challanId",provider_reference AS reference,
+              amount::text,status,created_at AS "createdAt",updated_at AS "paidAt"`,
+          [pending.rows[0].id],
+        )
+      : await client.query(
+          `INSERT INTO payments (challan_id,provider_reference,amount,status)
+            VALUES ($1,'SIM-' || to_char(CURRENT_DATE,'YYYY') || '-' || replace(gen_random_uuid()::text,'-',''),$2,'successful')
+            RETURNING id,challan_id AS "challanId",provider_reference AS reference,
+              amount::text,status,created_at AS "createdAt",updated_at AS "paidAt"`,
+          [challanId, challan.amount],
+        );
+    const payment = rows[0];
+    await client.query(
+      `INSERT INTO payment_events (payment_id,provider_event_id,status)
+       VALUES ($1,'SIM-' || gen_random_uuid()::text,'successful')`,
+      [payment.id],
+    );
+    await client.query(
+      "UPDATE challans SET payment_status='paid',updated_at=NOW() WHERE id=$1",
+      [challanId],
+    );
+    await client.query(
+      `INSERT INTO notifications (owner_id,title,message,type,reference)
+       VALUES ($1,'Demo payment recorded',$2,'payment',$3)`,
+      [
+        ownerId,
+        `Demo payment for challan ${challan.number} was recorded.`,
+        payment.reference,
+      ],
+    );
+    return { ...payment, challanNumber: challan.number };
+  });
+}
+
 async function listPayments(ownerId) {
   const { rows } = await requireDatabase().query(
-    `SELECT p.id,p.challan_id AS "challanId",p.provider_reference AS reference,
-            p.amount::text,p.status,p.created_at AS "createdAt"
+    `SELECT p.id,p.challan_id AS "challanId",c.challan_number AS "challanNumber",
+            p.provider_reference AS reference,p.amount::text,p.status,
+            p.created_at AS "createdAt",
+            CASE WHEN p.status='successful' THEN p.updated_at ELSE NULL END AS "paidAt"
        FROM payments p JOIN challans c ON c.id=p.challan_id
        JOIN owner_vehicles ov ON ov.vehicle_id=c.vehicle_id
       WHERE ov.owner_id=$1 ORDER BY p.created_at DESC`,
@@ -306,6 +406,7 @@ async function applyPaymentCallback(input) {
       [payment.id, input.eventId, input.status],
     );
     if (!event.rowCount) return { payment, duplicate: true };
+    if (payment.status === "successful") return { payment, ignored: true };
     await client.query(
       "UPDATE payments SET status=$2,updated_at=now() WHERE id=$1",
       [payment.id, input.status],
@@ -400,6 +501,8 @@ async function updateManagerAppeal(managerId, appealId, { status, note }) {
 
 module.exports = {
   findOwnerByIdentity,
+  ownerIdentityExists,
+  registerOwner,
   isAllowedEvidenceType,
   isValidEvidenceData,
   canCreateAppeal,
@@ -410,6 +513,7 @@ module.exports = {
   getChallan,
   listVehicleHistory,
   startPayment,
+  completeSimulatedPayment,
   listPayments,
   getPayment,
   applyPaymentCallback,

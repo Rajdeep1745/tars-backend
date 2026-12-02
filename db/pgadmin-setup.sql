@@ -239,41 +239,76 @@ END $$;
 -- Resolve historical duplicate appeals before adding this index to an existing database.
 CREATE UNIQUE INDEX IF NOT EXISTS appeal_single_per_challan_idx ON appeals (challan_id);
 
--- Police officer document-review and enforcement records.
-CREATE TABLE IF NOT EXISTS vehicle_documents (
+CREATE TABLE IF NOT EXISTS owner_document_uploads (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  vehicle_id UUID NOT NULL REFERENCES vehicles (id),
+  owner_id UUID NOT NULL REFERENCES users (id),
+  vehicle_id UUID REFERENCES vehicles (id),
   document_type TEXT NOT NULL CHECK (
     document_type IN (
+      'driving_licence',
+      'pollution_certificate',
       'registration_certificate',
       'insurance',
-      'pollution_certificate'
+      'other'
     )
   ),
-  document_number TEXT,
-  valid_until DATE,
-  status TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('available', 'expired', 'unavailable')),
+  custom_name TEXT,
+  document_number TEXT NOT NULL,
+  valid_until DATE NOT NULL,
+  file_name TEXT NOT NULL,
+  mime_type TEXT NOT NULL CHECK (
+    mime_type IN ('application/pdf', 'image/png', 'image/jpeg')
+  ),
+  content BYTEA NOT NULL,
+  byte_size INTEGER NOT NULL CHECK (
+    byte_size > 0
+    AND byte_size <= 5242880
+  ),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  UNIQUE (vehicle_id, document_type)
+  CHECK (
+    (
+      document_type = 'driving_licence'
+      AND vehicle_id IS NULL
+      AND custom_name IS NULL
+    )
+    OR (
+      document_type = 'other'
+      AND vehicle_id IS NOT NULL
+      AND NULLIF(trim(custom_name), '') IS NOT NULL
+    )
+    OR (
+      document_type NOT IN ('driving_licence', 'other')
+      AND vehicle_id IS NOT NULL
+      AND custom_name IS NULL
+    )
+  )
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS owner_document_one_licence ON owner_document_uploads (owner_id)
+WHERE
+  document_type = 'driving_licence';
+
+CREATE UNIQUE INDEX IF NOT EXISTS owner_document_one_vehicle_type ON owner_document_uploads (vehicle_id, document_type)
+WHERE
+  document_type <> 'other';
+
+CREATE UNIQUE INDEX IF NOT EXISTS owner_document_other_name ON owner_document_uploads (vehicle_id, lower(custom_name))
+WHERE
+  document_type = 'other';
+
+CREATE INDEX IF NOT EXISTS owner_document_vehicle_idx ON owner_document_uploads (vehicle_id);
+
+-- One current officer review per uploaded document. Audit logs retain later changes.
 CREATE TABLE IF NOT EXISTS document_verifications (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  vehicle_id UUID NOT NULL REFERENCES vehicles (id),
+  document_id UUID PRIMARY KEY REFERENCES owner_document_uploads (id) ON DELETE CASCADE,
   officer_id UUID NOT NULL REFERENCES users (id),
-  area_id UUID NOT NULL REFERENCES areas (id),
-  document_type TEXT NOT NULL,
   outcome TEXT NOT NULL CHECK (
     outcome IN ('verified', 'issue_found', 'not_available')
   ),
   note TEXT,
   verified_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-
-CREATE INDEX IF NOT EXISTS vehicle_documents_vehicle_idx ON vehicle_documents (vehicle_id);
-
-CREATE INDEX IF NOT EXISTS document_verifications_vehicle_idx ON document_verifications (vehicle_id, verified_at DESC);
 
 CREATE INDEX IF NOT EXISTS challans_officer_issued_idx ON challans (officer_id, issued_at DESC);
 
@@ -1130,21 +1165,37 @@ WHERE
       AND LOG.action = DATA.action
   );
 
--- Document examples make the default police-officer vehicle lookup useful immediately.
+-- Demo uploads let owners and officers review the same document records.
 INSERT INTO
-  vehicle_documents (
+  owner_document_uploads (
+    owner_id,
     vehicle_id,
     document_type,
     document_number,
     valid_until,
-    status
+    file_name,
+    mime_type,
+    content,
+    byte_size
   )
 SELECT
+  ov.owner_id,
   vehicle.id,
   sample.document_type,
   sample.document_number,
   sample.valid_until,
-  sample.status
+  'demo-document.png',
+  'image/png',
+  decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pVkAAAAASUVORK5CYII=',
+    'base64'
+  ),
+  octet_length(
+    decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pVkAAAAASUVORK5CYII=',
+      'base64'
+    )
+  )
 FROM
   (
     VALUES
@@ -1152,38 +1203,34 @@ FROM
         'KA01AB1234',
         'registration_certificate',
         'RC-KA01AB1234',
-        DATE '2035-12-31',
-        'available'
+        DATE '2035-12-31'
       ),
       (
         'KA01AB1234',
         'insurance',
         'INS-KA01AB1234',
-        DATE '2030-12-31',
-        'available'
+        DATE '2030-12-31'
       ),
       (
         'KA03CD5678',
         'insurance',
         'INS-KA03CD5678',
-        DATE '2026-01-01',
-        'expired'
+        DATE '2026-01-01'
       ),
       (
         'KA09MN1001',
         'pollution_certificate',
         'PUC-KA09MN1001',
-        DATE '2030-12-31',
-        'available'
+        DATE '2030-12-31'
       )
   ) AS sample (
     registration,
     document_type,
     document_number,
-    valid_until,
-    status
+    valid_until
   )
   JOIN vehicles vehicle ON vehicle.registration_number = sample.registration
-ON CONFLICT (vehicle_id, document_type) DO NOTHING;
+  JOIN owner_vehicles ov ON ov.vehicle_id = vehicle.id
+ON CONFLICT DO NOTHING;
 
 COMMIT;

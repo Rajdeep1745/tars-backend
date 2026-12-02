@@ -7,6 +7,7 @@ const {
   verifyAccount,
 } = require("../auth/auth.middleware");
 const repository = require("./owner.repository");
+const documents = require("./owner.documents.repository");
 
 const router = express.Router();
 router.use(authenticate, allowRoles("vehicle_owner"), verifyAccount);
@@ -28,6 +29,52 @@ const evidenceSchema = z.object({
     .min(4)
     .max(Math.ceil((MAX_EVIDENCE_BYTES * 4) / 3) + 4),
 });
+const documentFileSchema = z.object({
+  name: z.string().min(1).max(200),
+  type: z.enum(["application/pdf", "image/png", "image/jpeg"]),
+  size: z.number().int().positive().max(documents.MAX_DOCUMENT_BYTES),
+  data: z
+    .string()
+    .min(4)
+    .max(Math.ceil((documents.MAX_DOCUMENT_BYTES * 4) / 3) + 4),
+});
+const documentSchema = z
+  .object({
+    type: z.enum([
+      "driving_licence",
+      "pollution_certificate",
+      "registration_certificate",
+      "insurance",
+      "other",
+    ]),
+    customName: z.string().trim().min(2).max(80).optional(),
+    number: z.string().trim().min(2).max(100),
+    validUntil: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    file: documentFileSchema.optional(),
+  })
+  .superRefine((value, context) => {
+    if (value.type === "other" && !value.customName)
+      context.addIssue({
+        code: "custom",
+        path: ["customName"],
+        message: "Enter the document name.",
+      });
+    if (value.type !== "other" && value.customName)
+      context.addIssue({
+        code: "custom",
+        path: ["customName"],
+        message: "Only Other documents need a custom name.",
+      });
+    if (
+      Number.isNaN(Date.parse(value.validUntil)) ||
+      new Date(value.validUntil).toISOString().slice(0, 10) !== value.validUntil
+    )
+      context.addIssue({
+        code: "custom",
+        path: ["validUntil"],
+        message: "Enter a valid expiration date.",
+      });
+  });
 
 function ownerId(request) {
   return request.session.userId;
@@ -80,6 +127,193 @@ router.get("/vehicles", async (request, response) => {
     );
   }
 });
+router.post("/vehicles", async (request, response) => {
+  const parsed = z
+    .object({
+      registration: z
+        .string()
+        .trim()
+        .min(4)
+        .max(20)
+        .regex(/^[A-Za-z0-9 -]+$/)
+        .refine((value) => value.replace(/[ -]/g, "").length >= 4),
+      make: z.string().trim().min(2).max(80),
+      model: z.string().trim().min(1).max(80),
+      documents: z.array(documentSchema).max(10).default([]),
+    })
+    .superRefine((value, context) => {
+      const totalBytes = value.documents.reduce(
+        (sum, item) => sum + (item.file?.size ?? 0),
+        0,
+      );
+      if (totalBytes > 17 * 1024 * 1024)
+        context.addIssue({
+          code: "custom",
+          path: ["documents"],
+          message: "Upload up to 17 MB of documents with a new vehicle.",
+        });
+    })
+    .safeParse(request.body);
+  if (!parsed.success) return invalid(response, parsed);
+  if (
+    parsed.data.documents.some(
+      (item) =>
+        item.type === "driving_licence" ||
+        !item.file ||
+        !documents.isAllowedDocumentFile(item.file),
+    )
+  )
+    return failure(
+      response,
+      400,
+      "INVALID_DOCUMENT_FILE",
+      "Optional vehicle documents must include a valid PDF, PNG, or JPEG file.",
+    );
+  try {
+    const result = await documents.createVehicle(ownerId(request), {
+      ...parsed.data,
+      registration: parsed.data.registration.replace(/[ -]/g, "").toUpperCase(),
+    });
+    return success(response.status(201), result);
+  } catch (error) {
+    if (error.code === "23505" || error.code === "DOCUMENT_EXISTS")
+      return failure(
+        response,
+        409,
+        "VEHICLE_EXISTS",
+        "That registration or vehicle document already exists.",
+      );
+    return unavailable(response, "Vehicle could not be added.");
+  }
+});
+router.get("/vehicles/:id/documents", async (request, response) => {
+  if (!z.string().uuid().safeParse(request.params.id).success)
+    return failure(
+      response,
+      400,
+      "VALIDATION_ERROR",
+      "Enter a valid vehicle ID.",
+    );
+  try {
+    const items = await documents.listDocuments(
+      ownerId(request),
+      request.params.id,
+    );
+    return items
+      ? success(response, items)
+      : failure(
+          response,
+          404,
+          "VEHICLE_NOT_FOUND",
+          "Vehicle record was not found.",
+        );
+  } catch {
+    return unavailable(response, "Documents are temporarily unavailable.");
+  }
+});
+async function writeDocument(request, response) {
+  if (
+    !z.string().uuid().safeParse(request.params.id).success ||
+    (request.params.documentId &&
+      !z.string().uuid().safeParse(request.params.documentId).success)
+  )
+    return failure(
+      response,
+      400,
+      "VALIDATION_ERROR",
+      "Enter a valid record ID.",
+    );
+  const parsed = documentSchema.safeParse(request.body);
+  if (!parsed.success) return invalid(response, parsed);
+  if (!request.params.documentId && !parsed.data.file)
+    return failure(
+      response,
+      400,
+      "VALIDATION_ERROR",
+      "Choose a document file.",
+    );
+  if (parsed.data.file && !documents.isAllowedDocumentFile(parsed.data.file))
+    return failure(
+      response,
+      400,
+      "INVALID_DOCUMENT_FILE",
+      "Upload a PDF, PNG, or JPEG file up to 5 MB.",
+    );
+  try {
+    const result = await documents.saveDocument(
+      ownerId(request),
+      request.params.id,
+      parsed.data,
+      request.params.documentId,
+    );
+    return result.error
+      ? failure(
+          response,
+          ["DOCUMENT_EXISTS", "LICENCE_MISMATCH"].includes(result.error)
+            ? 409
+            : 404,
+          result.error,
+          result.error === "DOCUMENT_EXISTS"
+            ? "This document already exists. Update it instead."
+            : result.error === "LICENCE_MISMATCH"
+              ? "Use the driving licence number registered to this owner account."
+              : "Document or vehicle was not found.",
+        )
+      : success(
+          request.params.documentId ? response : response.status(201),
+          result,
+        );
+  } catch (error) {
+    if (error.code === "23505")
+      return failure(
+        response,
+        409,
+        "DOCUMENT_EXISTS",
+        "A document with this number or name already exists.",
+      );
+    return unavailable(response, "Document could not be saved.");
+  }
+}
+router.post("/vehicles/:id/documents", writeDocument);
+router.put("/vehicles/:id/documents/:documentId", writeDocument);
+router.get(
+  "/vehicles/:id/documents/:documentId/file",
+  async (request, response) => {
+    if (
+      !z.string().uuid().safeParse(request.params.id).success ||
+      !z.string().uuid().safeParse(request.params.documentId).success
+    )
+      return failure(
+        response,
+        400,
+        "VALIDATION_ERROR",
+        "Enter a valid record ID.",
+      );
+    try {
+      const file = await documents.getDocumentFile(
+        ownerId(request),
+        request.params.id,
+        request.params.documentId,
+      );
+      if (!file)
+        return failure(
+          response,
+          404,
+          "DOCUMENT_NOT_FOUND",
+          "Document was not found.",
+        );
+      response.setHeader("Content-Type", file.type);
+      response.setHeader(
+        "Content-Disposition",
+        `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+      );
+      response.setHeader("Cache-Control", "private, no-store");
+      return response.send(file.content);
+    } catch {
+      return unavailable(response, "Document file is temporarily unavailable.");
+    }
+  },
+);
 router.get("/profile", async (request, response) => {
   try {
     const profile = await repository.ownerProfile(ownerId(request));
@@ -180,6 +414,45 @@ router.post("/challans/:id/payment-intents", async (request, response) => {
     return success(response, { ...result.payment, reused: result.reused });
   } catch {
     return unavailable(response, "The payment request could not be saved.");
+  }
+});
+router.post("/challans/:id/simulated-payment", async (request, response) => {
+  if (process.env.NODE_ENV === "production")
+    return failure(
+      response,
+      503,
+      "PAYMENT_UNAVAILABLE",
+      "Demo payments are unavailable in production.",
+    );
+  if (!z.string().uuid().safeParse(request.params.id).success)
+    return failure(
+      response,
+      400,
+      "VALIDATION_ERROR",
+      "Enter a valid challan ID.",
+    );
+  try {
+    const result = await repository.completeSimulatedPayment(
+      ownerId(request),
+      request.params.id,
+    );
+    if (result.error === "CHALLAN_NOT_FOUND")
+      return failure(
+        response,
+        404,
+        result.error,
+        "Challan record was not found.",
+      );
+    if (result.error)
+      return failure(
+        response,
+        409,
+        result.error,
+        "This challan has already been paid.",
+      );
+    return success(response, result);
+  } catch {
+    return unavailable(response, "The demo payment could not be recorded.");
   }
 });
 router.get("/payments", async (request, response) => {

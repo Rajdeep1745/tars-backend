@@ -44,7 +44,7 @@ async function scoped(request, response) {
   return null;
 }
 const verificationSchema = z.object({
-  documentType: z.string().min(2).max(80),
+  documentId: z.string().uuid(),
   outcome: z.enum(["verified", "issue_found", "not_available"]),
   note: z.string().max(500).optional(),
 });
@@ -146,10 +146,90 @@ router.get("/vehicles/:id/history", async (request, response) => {
     );
   }
 });
+router.get("/vehicles/:id/unpaid-challans", async (request, response) => {
+  if (!(await scoped(request, response))) return;
+  if (!z.string().uuid().safeParse(request.params.id).success)
+    return failure(
+      response,
+      400,
+      "VALIDATION_ERROR",
+      "Enter a valid vehicle ID.",
+    );
+  try {
+    const result = await repository.vehicleUnpaidChallans(
+      request.session.userId,
+      request.params.id,
+    );
+    return result?.error
+      ? failure(response, 404, result.error, "Vehicle was not found.")
+      : success(response, result);
+  } catch {
+    return failure(
+      response,
+      503,
+      "DATABASE_UNAVAILABLE",
+      "Unpaid challans are temporarily unavailable.",
+    );
+  }
+});
+router.get(
+  "/vehicles/:id/documents/:documentId/file",
+  async (request, response) => {
+    if (!(await scoped(request, response))) return;
+    if (
+      !z.string().uuid().safeParse(request.params.id).success ||
+      !z.string().uuid().safeParse(request.params.documentId).success
+    )
+      return failure(
+        response,
+        400,
+        "VALIDATION_ERROR",
+        "Enter a valid record ID.",
+      );
+    try {
+      const file = await repository.getVehicleDocumentFile(
+        request.session.userId,
+        request.params.id,
+        request.params.documentId,
+      );
+      if (!file)
+        return failure(
+          response,
+          404,
+          "DOCUMENT_NOT_FOUND",
+          "Document was not found.",
+        );
+      response.setHeader("Content-Type", file.type);
+      response.setHeader(
+        "Content-Disposition",
+        `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+      );
+      response.setHeader("Cache-Control", "private, no-store");
+      return response.send(file.content);
+    } catch {
+      return failure(
+        response,
+        503,
+        "DATABASE_UNAVAILABLE",
+        "Document file is temporarily unavailable.",
+      );
+    }
+  },
+);
 router.post("/vehicles/:id/verifications", async (request, response) => {
   if (!(await scoped(request, response))) return;
   const body = parse(
-    z.object({ verifications: z.array(verificationSchema).min(1).max(10) }),
+    z.object({
+      verifications: z
+        .array(verificationSchema)
+        .min(1)
+        .max(10)
+        .refine(
+          (items) =>
+            new Set(items.map((item) => item.documentId)).size === items.length,
+          "Each document can be verified once per request.",
+        ),
+    }),
     request,
     response,
   );
@@ -161,7 +241,14 @@ router.post("/vehicles/:id/verifications", async (request, response) => {
       body.verifications,
     );
     return result?.error
-      ? failure(response, 404, result.error, "Vehicle was not found.")
+      ? failure(
+          response,
+          404,
+          result.error,
+          result.error === "DOCUMENT_NOT_FOUND"
+            ? "An uploaded document for this vehicle was not found. Refresh the vehicle record."
+            : "Vehicle was not found.",
+        )
       : success(response, result);
   } catch {
     return failure(

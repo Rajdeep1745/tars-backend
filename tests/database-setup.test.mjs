@@ -12,7 +12,15 @@ describe("single-file development database setup", () => {
   it("includes the frontend's default staff and owner identities with officer scope", async () => {
     const setup = await readFile(setupPath, "utf8");
 
-    expect(setup).toMatch(/CREATE TABLE IF NOT EXISTS\s+vehicle_documents/i);
+    expect(setup).toMatch(
+      /CREATE TABLE IF NOT EXISTS\s+owner_document_uploads/i,
+    );
+    expect(setup).not.toMatch(
+      /CREATE TABLE IF NOT EXISTS\s+vehicle_documents/i,
+    );
+    expect(setup).toMatch(
+      /document_id UUID PRIMARY KEY REFERENCES owner_document_uploads/i,
+    );
     expect(setup).toMatch(/address TEXT NOT NULL DEFAULT ''/);
     expect(setup).not.toMatch(
       /CREATE TABLE IF NOT EXISTS area_manager_assignments\s*\([^;]*active_to/i,
@@ -29,7 +37,7 @@ describe("single-file development database setup", () => {
     expect(setup).toMatch(/'9876543210'/);
     expect(setup).toMatch(/'KA01 20210001234'/);
     expect(setup).toMatch(/INSERT INTO\s+officer_area_assignments/i);
-    expect(setup).toMatch(/INSERT INTO\s+vehicle_documents/i);
+    expect(setup).toMatch(/INSERT INTO\s+owner_document_uploads/i);
     expect(setup).toMatch(/INSERT INTO\s+payments/i);
     expect(setup).toMatch(/INSERT INTO\s+appeals/i);
     expect(setup).toMatch(/\bCOMMIT;\s*$/);
@@ -73,7 +81,7 @@ describe("single-file development database setup", () => {
               (SELECT count(*)::int FROM challans) AS challans,
               (SELECT count(*)::int FROM payments) AS payments,
               (SELECT count(*)::int FROM appeals) AS appeals,
-              (SELECT count(*)::int FROM vehicle_documents) AS documents
+              (SELECT count(*)::int FROM owner_document_uploads) AS documents
           `);
           expect(firstCounts.rows[0]).toMatchObject({
             violations: 7,
@@ -83,12 +91,36 @@ describe("single-file development database setup", () => {
             documents: 4,
           });
 
+          const reviewTargets = await client.query(`
+            SELECT
+              (SELECT id FROM owner_document_uploads LIMIT 1) AS document_id,
+              (SELECT id FROM users WHERE role='police_officer' LIMIT 1) AS officer_id
+          `);
+          const { document_id: documentId, officer_id: officerId } =
+            reviewTargets.rows[0];
+          for (const outcome of ["issue_found", "not_available"]) {
+            await client.query(
+              `INSERT INTO document_verifications (document_id,officer_id,outcome)
+               VALUES ($1,$2,$3)
+               ON CONFLICT (document_id) DO UPDATE SET outcome=EXCLUDED.outcome`,
+              [documentId, officerId, outcome],
+            );
+          }
+          const currentReview = await client.query(
+            "SELECT document_id,outcome FROM document_verifications WHERE document_id=$1",
+            [documentId],
+          );
+          expect(currentReview.rows).toEqual([
+            { document_id: documentId, outcome: "not_available" },
+          ]);
+
           const officer = await client.query(`
             SELECT officer.mobile, manager.mobile AS "managerMobile", area.name AS area
               FROM users officer
-              JOIN officer_area_assignments assignment ON assignment.officer_id = officer.id AND assignment.active_to IS NULL
+              JOIN officer_area_assignments assignment ON assignment.officer_id = officer.id AND assignment.active_from <= CURRENT_DATE
               JOIN users manager ON manager.id = assignment.manager_id
-              JOIN areas area ON area.id = assignment.area_id
+              JOIN area_manager_assignments manager_assignment ON manager_assignment.manager_id = manager.id
+              JOIN areas area ON area.id = manager_assignment.area_id
              WHERE officer.mobile = '0000000005'
           `);
           expect(officer.rows).toEqual([
@@ -114,7 +146,7 @@ describe("single-file development database setup", () => {
               (SELECT count(*)::int FROM challans) AS challans,
               (SELECT count(*)::int FROM payments) AS payments,
               (SELECT count(*)::int FROM appeals) AS appeals,
-              (SELECT count(*)::int FROM vehicle_documents) AS documents
+              (SELECT count(*)::int FROM owner_document_uploads) AS documents
           `);
           expect(secondCounts.rows[0]).toEqual(firstCounts.rows[0]);
 
@@ -188,6 +220,13 @@ describe("single-file development database setup", () => {
               "719346",
             );
             expect(ownerSession.user.role).toBe("vehicle_owner");
+            expect(
+              await ownerRepository.registerOwner(
+                "Duplicate Licence",
+                "9999900042",
+                "KA01-20210001234",
+              ),
+            ).toEqual({ error: "OWNER_EXISTS" });
 
             const west = await client.query(
               "SELECT id FROM areas WHERE name='Bengaluru West'",

@@ -11,17 +11,17 @@ function challengeKey() {
     .digest();
 }
 
-function createChallenge(user, code) {
+function encryptChallenge(payload, code) {
   const expiresAt = new Date(Date.now() + OTP_TTL_MS);
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv("aes-256-gcm", challengeKey(), iv);
-  const payload = JSON.stringify({
-    userId: user.id,
+  const contents = JSON.stringify({
+    ...payload,
     code,
     expiresAt: expiresAt.getTime(),
   });
   const encrypted = Buffer.concat([
-    cipher.update(payload, "utf8"),
+    cipher.update(contents, "utf8"),
     cipher.final(),
   ]);
   const challengeId = Buffer.concat([
@@ -31,6 +31,17 @@ function createChallenge(user, code) {
   ]).toString("base64url");
 
   return { challengeId, expiresAt: expiresAt.toISOString() };
+}
+
+function createChallenge(user, code) {
+  return encryptChallenge({ userId: user.id }, code);
+}
+
+function createRegistrationChallenge(name, mobile, licenceNumber, code) {
+  return encryptChallenge(
+    { name, mobile, licenceNumber, kind: "owner_signup" },
+    code,
+  );
 }
 
 function readChallenge(challengeId) {
@@ -105,4 +116,30 @@ async function verifyChallenge(challengeId, otp) {
   };
 }
 
-module.exports = { createChallenge, verifyChallenge };
+function verifyRegistrationChallenge(challengeId, otp) {
+  const challenge = readChallenge(challengeId);
+  if (
+    !challenge ||
+    challenge.kind !== "owner_signup" ||
+    typeof challenge.name !== "string" ||
+    typeof challenge.mobile !== "string" ||
+    typeof challenge.licenceNumber !== "string" ||
+    typeof challenge.code !== "string" ||
+    typeof challenge.expiresAt !== "number" ||
+    challenge.expiresAt <= Date.now() ||
+    !safeEqual(challenge.code, otp)
+  )
+    return null;
+  return {
+    name: challenge.name,
+    mobile: challenge.mobile,
+    licenceNumber: challenge.licenceNumber,
+  };
+}
+
+module.exports = {
+  createChallenge,
+  createRegistrationChallenge,
+  verifyChallenge,
+  verifyRegistrationChallenge,
+};
