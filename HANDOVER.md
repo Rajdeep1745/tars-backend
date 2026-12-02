@@ -1,6 +1,6 @@
 # TARS Backend Handover
 
-Updated on 1 December 2026. Frontend routes and UI details are in `../tars-frontend/HANDOVER.md`. Keep credentials, tokens, and other secrets out of source control. Both repository working trees were clean at this handover check; preserve any later user changes.
+Updated on 2 December 2026. Frontend routes and UI details are in `../tars-frontend/HANDOVER.md`. Keep credentials, tokens, and other secrets out of source control. Both repository working trees were clean before this handover edit; preserve any later user changes.
 
 ## Runtime
 
@@ -42,10 +42,10 @@ Files:
 - `src/modules/auth/auth.service.js` — signed session helpers `makeSession`, `verifyToken`, `publicSession`.
 - `src/modules/auth/auth.middleware.js` — session parsing, role authorization, and database account verification on protected requests.
 - `src/modules/auth/auth.repository.js` — stateless encrypted development OTP challenges and account lookup during verification.
-- `src/modules/auth/staff.repository.js` — staff mobile lookup with manager assignment scope.
+- `src/modules/auth/staff.repository.js` — staff mobile lookup with manager/officer assignment and officer-enabled checks.
 - `src/modules/auth/auth.routes.js` — endpoint handlers.
 
-Staff use `POST /api/auth/staff/start` with mobile, then `POST /api/auth/staff/verify-otp`. Area managers require an assigned jurisdiction. Redirects are `system_admin -> /admin`, `area_manager -> /manager`, and `police_officer -> /officer`.
+Staff use `POST /api/auth/staff/start` with mobile, then `POST /api/auth/staff/verify-otp`. Area managers require an active assigned jurisdiction. Officers require both an active area assignment and `users.officer_enabled=true`; protected requests recheck these conditions so deactivation or unassignment also invalidates existing access. Redirects are `system_admin -> /admin`, `area_manager -> /manager`, and `police_officer -> /officer`.
 
 Owner login is mobile + driving licence + OTP:
 
@@ -97,22 +97,36 @@ The disposable PostgreSQL integration test exercised mobile OTP, assignment repl
 
 Router: `src/modules/manager/manager.routes.js`; repository: `manager.repository.js`.
 
-| Method    | Path                                              | Behavior                                    |
-| --------- | ------------------------------------------------- | ------------------------------------------- |
-| GET       | `/manager/overview`                               | Metrics and recent activity for active area |
-| GET, POST | `/manager/officers`                               | Query/list and provision scoped officers    |
-| PATCH     | `/manager/officers/:id`                           | Update scoped officer                       |
-| GET, POST | `/manager/assignments`                            | List/create officer assignments             |
-| GET       | `/manager/reports`                                | Optional `paymentStatus` filter             |
-| GET       | `/manager/appeals`                                | Appeals in assigned area                    |
-| GET       | `/manager/appeals/:appealId/evidence/:evidenceId` | Jurisdiction-scoped inline evidence view    |
-| PATCH     | `/manager/appeals/:id/status`                     | Status + required decision note             |
+| Method    | Path                                              | Behavior                                            |
+| --------- | ------------------------------------------------- | --------------------------------------------------- |
+| GET       | `/manager/overview`                               | Metrics and recent activity for active area         |
+| GET, POST | `/manager/officers`                               | List/provision assigned officers                    |
+| GET       | `/manager/assignable-officers`                    | Unassigned officers only                            |
+| PATCH     | `/manager/officers/:id`                           | Edit scoped officer name and optional mobile        |
+| PATCH     | `/manager/officers/:id/status`                    | Activate/deactivate scoped officer                  |
+| DELETE    | `/manager/officers/:id/assignment`                | Remove assignment, retain account and challans      |
+| GET, POST | `/manager/assignments`                            | List/create officer assignments                     |
+| PATCH     | `/manager/assignments/:officerId`                 | Change an assigned officer's start date             |
+| GET       | `/manager/reports`                                | Assigned-area data; optional `paymentStatus` filter |
+| GET       | `/manager/appeals`                                | Appeals in assigned area                            |
+| GET       | `/manager/appeals/:appealId/evidence/:evidenceId` | Jurisdiction-scoped inline evidence view            |
+| PATCH     | `/manager/appeals/:id/status`                     | Status + required decision note                     |
 
 `manager.routes.js#requireScope` calls `manager.repository.js#findScope` before every manager operation. Managers can only list, update, report on, and retrieve evidence for their assigned area. `assignOfficer` refuses to move an officer with an active assignment in another area. A manager cannot access administrator or owner routes through the server-side role middleware.
 
 `owner.repository.js#updateManagerAppeal` is transactional: it scope-checks the appeal, changes its status, writes `appeal_status_history`, and creates the owner notification. Approved appeals remove the linked challan from owner challan/dashboard/history/payment views and manager violation report totals; the appeal itself remains in appeal history.
 
-Officer provisioning is area-derived: `POST /manager/officers` accepts only name and a unique 10-digit mobile number. The repository resolves the signed-in manager's area inside its transaction, then creates a user with the fixed `police_officer` role and its area assignment. Do not reintroduce a client-controlled area ID. The manager form retains its form element before awaiting the create request so a successful database create is not incorrectly shown as a client-side error.
+`appeals.appeal_reference` is the human-readable case number shown to owners and managers and included in activity and notifications. The internal appeal UUID is used for scoped API routes. The reference is generated when an owner submits an appeal and is not an access token. The manager evidence route checks the current area before returning the stored file.
+
+Officer provisioning is area-derived: `POST /manager/officers` accepts name, a unique 10-digit mobile number, and `activeFrom`. The repository resolves the signed-in manager's area inside its transaction, then creates a user with the fixed `police_officer` role and its assignment. Do not reintroduce a client-controlled area ID. The manager form retains its form element before awaiting the create request so a successful database create is not incorrectly shown as a client-side error.
+
+The manager can edit an assigned officer's name/mobile or assignment start date, change that officer's enabled flag, or delete that officer's assignment. These writes are scoped to the manager's active area and audited. Unassignment leaves the user and past challans intact and makes the officer available for reassignment. `/manager/assignable-officers` lists only officers without any assignment; the assignment write still refuses an officer assigned to another manager. An officer with a future `active_from` is Scheduled in the roster and cannot sign in or access officer routes until that date.
+
+The manager officer edit endpoint also accepts optional `activeFrom`, allowing name, mobile, and start date to save in one transaction. Saving a future start date sets `officer_enabled=true`; future officer assignments do the same. The UI shows Scheduled until the date arrives, then derives Active or Inactive from `officer_enabled`. Existing scheduled officers in the local development database were checked on 2 December 2026; none had a disabled account.
+
+Migration 017 enables any previously disabled account with a future officer assignment. It was applied to the local development database on 2 December 2026; the pre-check found zero affected rows. The account-status endpoint now refuses to toggle scheduled assignments, matching the UI, which hides that action until the start date.
+
+`GET /manager/reports` returns the manager's area identity plus persisted challan, violation, payment, and officer activity data. Payment-status counts use `count(c.id)` so zero-record statuses return zero. Officer activity groups historical challans by officer in the area, so removing an assignment does not erase past report activity. Approved-appeal challans remain excluded under the existing report rules. The frontend currently shows summary and breakdowns, without a separate challan-record panel.
 
 ### Police officer (`police_officer`)
 
@@ -157,7 +171,11 @@ The current owner handlers call the PostgreSQL repository. Payment starts are pe
 
 For a **new local development database**, create `tars` and run the single `tars-backend/db/pgadmin-setup.sql` file. It creates the current schema and all demo records in one transaction. No migration or separate seed execution is required. The file includes the three default staff identities, the default owner identity, the default officer's active Bengaluru Central assignment to the default manager, and operational examples for vehicles, documents, violation types, challans, payments, appeals, notifications, and audit history. Run it only on a fresh development database; it is not an upgrade script for an existing environment.
 
-The historical migrations remain for existing deployments. Migration 011 upgrades the legacy identity schema to mobile OTP and a text role. Migration 013 adds area addresses and removes the manager assignment end date. Migration 014 drops the legacy `otp_challenges` and `login_attempts` tables; it removes their existing rows. Fresh setup creates neither table. Seeds are development references and are not needed after the consolidated setup; do not layer them over a new database or load them into production.
+The historical migrations remain for existing deployments. Migration 011 upgrades the legacy identity schema to mobile OTP and a text role. Migration 013 adds area addresses and removes the manager assignment end date. Migration 014 drops the legacy `otp_challenges` and `login_attempts` tables; it removes their existing rows. Migration 015 adds the officer-specific `users.officer_enabled BOOLEAN NOT NULL DEFAULT TRUE` flag. Fresh setup includes this flag and creates neither OTP table. Seeds are development references and are not needed for the base consolidated setup; do not load them into production.
+
+`db/seeds/005_manager_scenarios.sql` is an optional, repeatable development seed for the current schema. It adds active, scheduled, and unassigned manager cases, assigned and unassigned officers, an available area, and sample challan/appeal records. It leaves existing manager assignments unchanged and depends on sample vehicles from the development setup. Run it only when those extra cases are wanted, after the current schema is installed. The current local development database has been used with these demo records; their current assignment and appeal states may have changed during UI work.
+
+Optional seed `db/seeds/006_appeal_scenarios.sql` adds appeals in several stages. It now attaches a small PNG to `APL-DEMO-STAGE-001` so the manager evidence preview can be checked. It is idempotent and was applied to the local development database; the evidence file was verified at 507 bytes.
 
 **Verified locally:** the consolidated script ran twice against a disposable PostgreSQL database without duplicate records. It created seven violation types, nine challans, three payments, four appeals, and four vehicle document records. The default officer's active assignment and the default owner's licence matched the frontend sign-in examples. The disposable database was removed after the test. This does not establish the state of any other database/environment.
 
@@ -175,7 +193,9 @@ The initial system administrator, Ananya Rao, uses the reserved development mobi
 
 `db/migrations/012_bootstrap_admin_mobile.sql` was applied to the local database on 1 December 2026. It changes only the former development administrator number `0000000009` to `0000000000` and does not override a separately configured number. Migration 011 now reserves `0000000000` before assigning development numbers to other staff. The fresh setup seeds the administrator with the same number. Staff sign in at `/staff/sign-in`; development displays the generated OTP on the second step. Production still needs an SMS provider and a reachable number.
 
-`db/migrations/013_area_schedule_and_address.sql` was applied to the local database on 1 December 2026. It adds `areas.address` with an empty default for existing rows, drops `area_manager_assignments.active_to`, and replaces the two partial unique indexes with unconditional unique manager and area indexes. Reassignment deletes the previous assignment and inserts one new row. Manager assignment status is derived from `active_from` relative to `CURRENT_DATE`; scheduled managers do not receive manager-scoped access before their start date. The officer assignment table still has its separate `active_to` column. The latest browser view showed two assigned managers, one scheduled, across four areas. Existing area addresses are blank until an administrator edits them.
+`db/migrations/013_area_schedule_and_address.sql` was applied to the local database on 1 December 2026. It adds `areas.address` with an empty default for existing rows, drops `area_manager_assignments.active_to`, and replaces the two partial unique indexes with unconditional unique manager and area indexes. Reassignment deletes the previous assignment and inserts one new row. Manager assignment status is derived from `active_from` relative to `CURRENT_DATE`; scheduled managers do not receive manager-scoped access before their start date. The latest browser view then showed two assigned managers, one scheduled, across four areas. Existing area addresses are blank until an administrator edits them.
+
+Migration 016 was applied to the local development database on 2 December 2026. It removed `officer_area_assignments.area_id` and `active_to`, added an unconditional unique officer index and a manager/date index, and derives each officer's area through `manager_id -> area_manager_assignments`. One orphaned assignment for Inspector Nikhil Sen under Rohan Das was archived in `officer_assignment_orphans_016` and removed from active assignments because Rohan had no current area. Five valid assignments remained. The account and past challans were retained. Fresh databases use the new table shape in `db/pgadmin-setup.sql`; current optional seeds 004–006 use that schema. Historical seed 003 remains in its original form for its older schema stage.
 
 System administrators can add and edit areas through `POST /api/admin/areas` and `PATCH /api/admin/areas/:id` with `name`, `address`, and boolean `isActive`. `GET /api/admin/areas` now returns the address and assigned manager status. The area list and overview were verified in the local browser. A disposable database setup run verified the new schema, area create/update, and scheduled manager access behavior.
 
@@ -185,13 +205,19 @@ Migration 014 was applied to the local database on 1 December 2026. It dropped `
 
 `npm run dev` now starts the API with `nodemon`. From the sibling frontend folder, `npm run both` starts both services after dependencies are installed in each folder.
 
+### Officer access and area report update
+
+Migration 015 was applied to the local development database on 1 December 2026. `db/pgadmin-setup.sql` also defines `officer_enabled` for fresh databases. Manager officer edit, status, and assignment-removal endpoints are role- and area-scoped; a disabled or unassigned officer is excluded from staff OTP lookup/verification and from protected officer requests. The local manager browser review displayed assigned officers and available officers separately, opened the edit and confirmation dialogs, and showed a live report for Demo North Ward. It did not submit a deactivate or remove action during that review.
+
+The report's payment breakdown was corrected after a browser check exposed nonzero counts for empty statuses. The browser then showed Paid 1, Unpaid 0, and Awaiting Confirmation 0 for the local demo area at that moment. This is a snapshot of mutable development data, not a fixed expectation for other environments. The officer breakdown is derived from challan history rather than only current assignment rows.
+
 ### Latest backend test run
 
 ```text
 cd tars-backend && npm test
 ```
 
-Result: 12 files passed, with 34 tests passed and one optional database integration test skipped in the standard run. The setup integration test was also run separately against a disposable local PostgreSQL database with `TARS_TEST_SETUP=1`: both tests in that file passed. It verified the unified schema, repeatable seed data, staff and owner OTP, assignment replacement/removal, and physical manager deletion with retained audit events. Re-run before shipping any later changes.
+Result on 2 December 2026 after migrations 016–017 and the combined officer edit: 12 files passed, with 34 tests passed and one optional database integration test skipped in the standard run. Prettier and `git diff --check` passed for modified backend files. No new test code was added. Earlier, the setup integration test was run separately against a disposable local PostgreSQL database with `TARS_TEST_SETUP=1`: both tests in that file passed. It verified the then-current unified schema, repeatable base seed data, staff and owner OTP, manager assignment replacement/removal, and physical manager deletion with retained audit events. That older integration run did not cover migrations 015–017 or optional scenario seeds; the updated fresh setup has not been rerun as part of this change.
 
 Current tests are under `tars-backend/tests`:
 

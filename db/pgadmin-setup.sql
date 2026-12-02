@@ -186,10 +186,8 @@ CREATE TABLE IF NOT EXISTS notification_deliveries (
 CREATE TABLE IF NOT EXISTS officer_area_assignments (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   officer_id UUID NOT NULL REFERENCES users (id),
-  area_id UUID NOT NULL REFERENCES areas (id),
   manager_id UUID NOT NULL REFERENCES users (id),
   active_from DATE NOT NULL,
-  active_to DATE CHECK (active_to IS NULL),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -199,13 +197,9 @@ ADD COLUMN IF NOT EXISTS officer_id UUID REFERENCES users (id);
 ALTER TABLE challans
 ADD COLUMN IF NOT EXISTS LOCATION TEXT;
 
-CREATE UNIQUE INDEX IF NOT EXISTS officer_assignment_active_idx ON officer_area_assignments (officer_id)
-WHERE
-  active_to IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS officer_assignment_unique_officer_idx ON officer_area_assignments (officer_id);
 
-CREATE INDEX IF NOT EXISTS officer_assignment_area_idx ON officer_area_assignments (area_id, active_from DESC)
-WHERE
-  active_to IS NULL;
+CREATE INDEX IF NOT EXISTS officer_assignment_manager_idx ON officer_area_assignments (manager_id, active_from DESC);
 
 CREATE INDEX IF NOT EXISTS challans_vehicle_issued_idx ON challans (vehicle_id, issued_at DESC);
 
@@ -567,10 +561,9 @@ SET
   fine_effective_from = EXCLUDED.fine_effective_from;
 
 INSERT INTO
-  officer_area_assignments (officer_id, area_id, manager_id, active_from)
+  officer_area_assignments (officer_id, manager_id, active_from)
 SELECT
   officer.id,
-  AREA.id,
   manager.id,
   CURRENT_DATE
 FROM
@@ -588,7 +581,6 @@ WHERE
       officer_area_assignments existing
     WHERE
       existing.officer_id = officer.id
-      AND existing.active_to IS NULL
   );
 
 UPDATE challans
@@ -681,10 +673,9 @@ WHERE
   );
 
 INSERT INTO
-  officer_area_assignments (officer_id, area_id, manager_id, active_from)
+  officer_area_assignments (officer_id, manager_id, active_from)
 SELECT
   officer.id,
-  AREA.id,
   manager.id,
   DATE '2026-01-01'
 FROM
@@ -713,7 +704,6 @@ WHERE
       officer_area_assignments oa
     WHERE
       oa.officer_id = officer.id
-      AND oa.active_to IS NULL
   );
 
 INSERT INTO

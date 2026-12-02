@@ -11,6 +11,13 @@ const ownerRepository = require("../owner/owner.repository");
 
 const router = express.Router();
 router.use(authenticate, allowRoles("area_manager"), verifyAccount);
+const assignmentDate = z.string().refine((value) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return (
+    !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
+  );
+});
 
 function parse(schema, request, response) {
   const result = schema.safeParse(request.body);
@@ -90,6 +97,7 @@ router.post("/officers", async (request, response) => {
     z.object({
       name: z.string().min(3),
       mobile: z.string().regex(/^\d{10}$/),
+      activeFrom: assignmentDate,
     }),
     request,
     response,
@@ -128,6 +136,7 @@ router.patch("/officers/:id", async (request, response) => {
         .string()
         .regex(/^\d{10}$/)
         .optional(),
+      activeFrom: assignmentDate.optional(),
     }),
     request,
     response,
@@ -213,7 +222,11 @@ router.get("/assignments", async (request, response) => {
 router.post("/assignments", async (request, response) => {
   if (!(await requireScope(request, response))) return;
   const body = parse(
-    z.object({ officerId: z.string().uuid(), areaId: z.string().uuid() }),
+    z.object({
+      officerId: z.string().uuid(),
+      areaId: z.string().uuid().optional(),
+      activeFrom: assignmentDate,
+    }),
     request,
     response,
   );
@@ -235,6 +248,32 @@ router.post("/assignments", async (request, response) => {
     return unavailable(response);
   }
 });
+router.patch("/assignments/:officerId", async (request, response) => {
+  if (!(await requireScope(request, response))) return;
+  const body = parse(
+    z.object({ activeFrom: assignmentDate }),
+    request,
+    response,
+  );
+  if (!body) return;
+  try {
+    const assignment = await repository.updateAssignmentDate(
+      request.params.officerId,
+      body.activeFrom,
+      request.session.userId,
+    );
+    return assignment
+      ? success(response, assignment)
+      : failure(
+          response,
+          404,
+          "ASSIGNMENT_NOT_FOUND",
+          "Officer assignment was not found in your area.",
+        );
+  } catch {
+    return unavailable(response);
+  }
+});
 router.get("/reports", async (request, response) => {
   if (!(await requireScope(request, response))) return;
   try {
@@ -244,6 +283,62 @@ router.get("/reports", async (request, response) => {
         request.session.userId,
         request.query.paymentStatus,
       ),
+    );
+  } catch {
+    return unavailable(response);
+  }
+});
+router.get("/challans", async (request, response) => {
+  if (!(await requireScope(request, response))) return;
+  const result = z
+    .object({
+      q: z.string().max(100).default(""),
+      officerId: z.string().uuid().optional(),
+      paymentStatus: z
+        .enum(["paid", "unpaid", "awaiting_confirmation"])
+        .optional(),
+      from: assignmentDate.optional(),
+      to: assignmentDate.optional(),
+      page: z.coerce.number().int().min(1).default(1),
+    })
+    .safeParse(request.query);
+  if (!result.success)
+    return failure(
+      response,
+      400,
+      "VALIDATION_ERROR",
+      "Invalid challan filters.",
+    );
+  if (result.data.from && result.data.to && result.data.from > result.data.to)
+    return failure(
+      response,
+      400,
+      "VALIDATION_ERROR",
+      "The start date must be before the end date.",
+    );
+  try {
+    return success(
+      response,
+      await repository.listChallans(request.session.userId, result.data),
+    );
+  } catch {
+    return unavailable(response);
+  }
+});
+
+router.get("/activity", async (request, response) => {
+  if (!(await requireScope(request, response))) return;
+  const result = z.coerce
+    .number()
+    .int()
+    .min(1)
+    .safeParse(request.query.page ?? 1);
+  if (!result.success)
+    return failure(response, 400, "VALIDATION_ERROR", "Invalid activity page.");
+  try {
+    return success(
+      response,
+      await repository.listAreaActivity(request.session.userId, result.data),
     );
   } catch {
     return unavailable(response);
@@ -270,12 +365,12 @@ router.get(
         request.params.appealId,
         request.params.evidenceId,
       );
-      if (!evidence)
+      if (!evidence || !evidence.content)
         return failure(
           response,
           404,
           "EVIDENCE_NOT_FOUND",
-          "Evidence is outside your jurisdiction.",
+          "Evidence is unavailable in your jurisdiction.",
         );
       response.setHeader("Content-Type", evidence.type);
       const safeFileName = String(evidence.name).replace(/[\r\n"]/g, "");

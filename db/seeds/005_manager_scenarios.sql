@@ -19,7 +19,8 @@ VALUES
     'Demo Reserve Ward',
     '4 Station Road, Demo Reserve',
     TRUE
-  ) ON CONFLICT (name) DO NOTHING;
+  )
+ON CONFLICT (name) DO NOTHING;
 
 INSERT INTO
   users (mobile, role, display_name)
@@ -36,7 +37,8 @@ VALUES
     '0000000015',
     'police_officer',
     'Inspector Omar Ali'
-  ) ON CONFLICT (mobile) DO NOTHING;
+  )
+ON CONFLICT (mobile) DO NOTHING;
 
 -- Active manager with an officer, scheduled manager, and unassigned manager.
 INSERT INTO
@@ -84,10 +86,9 @@ WHERE
   );
 
 INSERT INTO
-  officer_area_assignments (officer_id, area_id, manager_id, active_from)
+  officer_area_assignments (officer_id, manager_id, active_from)
 SELECT
   officer.id,
-  area.id,
   manager.id,
   CURRENT_DATE - 7
 FROM
@@ -105,7 +106,6 @@ WHERE
       officer_area_assignments x
     WHERE
       x.officer_id = officer.id
-      AND x.active_to IS NULL
   );
 
 -- Inspector Omar Ali remains unassigned so the Assignments form has a candidate.
@@ -159,7 +159,8 @@ FROM
   )
   JOIN vehicles vehicle ON vehicle.registration_number = sample.registration
   JOIN areas area ON area.name = 'Demo North Ward'
-  JOIN users officer ON officer.mobile = '0000000014' ON CONFLICT (challan_number) DO NOTHING;
+  JOIN users officer ON officer.mobile = '0000000014'
+ON CONFLICT (challan_number) DO NOTHING;
 
 INSERT INTO
   challan_violations (challan_id, violation_type_id, fine_snapshot)
@@ -196,7 +197,8 @@ SELECT
 FROM
   challans challan
 WHERE
-  challan.challan_number = 'TARS-DEMO-NORTH-002' ON CONFLICT (provider_reference) DO NOTHING;
+  challan.challan_number = 'TARS-DEMO-NORTH-002'
+ON CONFLICT (provider_reference) DO NOTHING;
 
 INSERT INTO
   appeals (
@@ -216,7 +218,8 @@ FROM
   challans challan
   JOIN owner_vehicles owner_vehicle ON owner_vehicle.vehicle_id = challan.vehicle_id
 WHERE
-  challan.challan_number = 'TARS-DEMO-NORTH-001' ON CONFLICT DO NOTHING;
+  challan.challan_number = 'TARS-DEMO-NORTH-001'
+ON CONFLICT DO NOTHING;
 
 INSERT INTO
   appeal_status_history (appeal_id, status, note)

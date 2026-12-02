@@ -57,10 +57,9 @@ WHERE
   );
 
 INSERT INTO
-  officer_area_assignments (officer_id, area_id, manager_id, active_from)
+  officer_area_assignments (officer_id, manager_id, active_from)
 SELECT
   officer.id,
-  AREA.id,
   manager.id,
   DATE '2026-01-01'
 FROM
@@ -89,7 +88,6 @@ WHERE
       officer_area_assignments oa
     WHERE
       oa.officer_id = officer.id
-      AND oa.active_to IS NULL
   );
 
 INSERT INTO

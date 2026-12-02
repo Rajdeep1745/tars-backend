@@ -33,8 +33,9 @@ function isAllowedEvidence(file) {
 async function findScope(officerId, client = requireDatabase()) {
   const { rows } = await client.query(
     `SELECT u.id AS "officerId",u.display_name AS "officerName",a.id AS "areaId",a.name AS area
-       FROM users u JOIN officer_area_assignments oa ON oa.officer_id=u.id AND oa.active_to IS NULL
-       JOIN areas a ON a.id=oa.area_id AND a.is_active
+       FROM users u JOIN officer_area_assignments oa ON oa.officer_id=u.id AND oa.active_from <= CURRENT_DATE
+       JOIN area_manager_assignments ma ON ma.manager_id=oa.manager_id AND ma.active_from <= CURRENT_DATE
+       JOIN areas a ON a.id=ma.area_id AND a.is_active
       WHERE u.id=$1 AND u.role='police_officer' AND u.officer_enabled LIMIT 1`,
     [officerId],
   );
