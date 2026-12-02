@@ -86,10 +86,10 @@ WHERE
   );
 
 INSERT INTO
-  officer_area_assignments (officer_id, manager_id, active_from)
+  officer_area_assignments (officer_id, area_id, active_from)
 SELECT
   officer.id,
-  manager.id,
+  area.id,
   CURRENT_DATE - 7
 FROM
   users officer
@@ -114,7 +114,6 @@ INSERT INTO
   challans (
     challan_number,
     vehicle_id,
-    area_id,
     officer_id,
     location,
     issued_at,
@@ -124,7 +123,6 @@ INSERT INTO
 SELECT
   sample.number,
   vehicle.id,
-  area.id,
   officer.id,
   sample.location,
   CURRENT_TIMESTAMP - sample.days_ago * INTERVAL '1 day',
@@ -163,6 +161,18 @@ FROM
 ON CONFLICT (challan_number) DO NOTHING;
 
 INSERT INTO
+  challan_jurisdictions (challan_id, area_id)
+SELECT
+  challan.id,
+  area.id
+FROM
+  challans challan
+  JOIN areas area ON area.name = 'Demo North Ward'
+WHERE
+  challan.challan_number IN ('TARS-DEMO-NORTH-001', 'TARS-DEMO-NORTH-002')
+ON CONFLICT (challan_id) DO NOTHING;
+
+INSERT INTO
   challan_violations (challan_id, violation_type_id, fine_snapshot)
 SELECT
   challan.id,
@@ -188,17 +198,15 @@ WHERE
   );
 
 INSERT INTO
-  payments (challan_id, provider_reference, amount, status)
+  payments (challan_id, amount)
 SELECT
   challan.id,
-  'PAY-DEMO-NORTH-001',
-  500.00,
-  'successful'
+  500.00
 FROM
   challans challan
 WHERE
   challan.challan_number = 'TARS-DEMO-NORTH-002'
-ON CONFLICT (provider_reference) DO NOTHING;
+ON CONFLICT (challan_id) DO NOTHING;
 
 INSERT INTO
   appeals (
@@ -210,13 +218,13 @@ INSERT INTO
   )
 SELECT
   'APL-DEMO-NORTH-001',
-  owner_vehicle.owner_id,
+  vehicle.owner_id,
   challan.id,
   'The temporary parking restriction was not visible from the approach road.',
   'submitted'
 FROM
   challans challan
-  JOIN owner_vehicles owner_vehicle ON owner_vehicle.vehicle_id = challan.vehicle_id
+  JOIN vehicles vehicle ON vehicle.id = challan.vehicle_id
 WHERE
   challan.challan_number = 'TARS-DEMO-NORTH-001'
 ON CONFLICT DO NOTHING;

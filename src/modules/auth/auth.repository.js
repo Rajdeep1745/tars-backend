@@ -90,8 +90,7 @@ async function verifyChallenge(challengeId, otp) {
        ) area ON true
        LEFT JOIN LATERAL (
          SELECT a.name FROM officer_area_assignments assignment
-         JOIN area_manager_assignments ma ON ma.manager_id=assignment.manager_id AND ma.active_from <= CURRENT_DATE
-         JOIN areas a ON a.id=ma.area_id AND a.is_active
+         JOIN areas a ON a.id=assignment.area_id AND a.is_active
          WHERE assignment.officer_id=users.id AND assignment.active_from <= CURRENT_DATE
          LIMIT 1
        ) officer_area ON true

@@ -18,7 +18,7 @@ async function listOfficers(managerId, query = "") {
             a.id AS "areaId", a.name AS area, assignment.active_from::text AS "assignedAt",
             assignment.active_from <= CURRENT_DATE AS "assignmentActive",
             assignment.created_at AS "updatedAt"
-       FROM users u JOIN officer_area_assignments assignment ON assignment.officer_id=u.id
+       FROM users u JOIN officer_assignments_with_manager assignment ON assignment.officer_id=u.id
        JOIN area_manager_assignments manager_assignment ON manager_assignment.manager_id=assignment.manager_id AND manager_assignment.manager_id=$1 AND manager_assignment.active_from <= CURRENT_DATE
        JOIN areas a ON a.id=manager_assignment.area_id AND a.is_active
       WHERE u.role='police_officer'
@@ -35,7 +35,7 @@ async function listAssignableOfficers(managerId) {
   const { rows } = await requireDatabase().query(
     `SELECT u.id, u.display_name AS name, u.mobile
        FROM users u
-       LEFT JOIN officer_area_assignments assignment
+       LEFT JOIN officer_assignments_with_manager assignment
          ON assignment.officer_id=u.id
       WHERE u.role='police_officer'
         AND assignment.id IS NULL
@@ -55,9 +55,9 @@ async function createOfficer(input, managerId) {
     );
     const officer = rows[0];
     const assignment = await client.query(
-      `INSERT INTO officer_area_assignments (officer_id,manager_id,active_from)
+      `INSERT INTO officer_area_assignments (officer_id,area_id,active_from)
        VALUES ($1,$2,$3) RETURNING active_from::text AS "assignedAt",active_from <= CURRENT_DATE AS "assignmentActive",created_at AS "updatedAt"`,
-      [officer.id, managerId, input.activeFrom],
+      [officer.id, scope.id, input.activeFrom],
     );
     await audit(
       client,
@@ -80,7 +80,7 @@ async function updateOfficer(id, input, managerId) {
   return transaction(async (client) => {
     const scoped = await client.query(
       `SELECT u.id,oa.id AS "assignmentId",oa.active_from::text AS "activeFrom"
-       FROM users u JOIN officer_area_assignments oa ON oa.officer_id=u.id AND oa.manager_id=$2
+       FROM users u JOIN officer_assignments_with_manager oa ON oa.officer_id=u.id AND oa.manager_id=$2
        JOIN area_manager_assignments ma ON ma.manager_id=oa.manager_id AND ma.active_from <= CURRENT_DATE
        JOIN areas a ON a.id=ma.area_id AND a.is_active
        WHERE u.id=$1 AND u.role='police_officer' FOR UPDATE OF u,oa`,
@@ -116,7 +116,7 @@ async function setOfficerEnabled(id, enabled, managerId) {
   return transaction(async (client) => {
     const { rows } = await client.query(
       `UPDATE users u SET officer_enabled=$3,updated_at=now()
-        FROM officer_area_assignments oa
+        FROM officer_assignments_with_manager oa
         JOIN area_manager_assignments ma ON ma.manager_id=oa.manager_id
         JOIN areas a ON a.id=ma.area_id AND a.is_active
        WHERE u.id=$1 AND u.role='police_officer' AND oa.officer_id=u.id
@@ -142,7 +142,7 @@ async function removeOfficerAssignment(id, managerId) {
   return transaction(async (client) => {
     const { rows } = await client.query(
       `DELETE FROM officer_area_assignments oa USING area_manager_assignments ma, users u
-       WHERE oa.officer_id=$1 AND oa.manager_id=ma.manager_id
+       WHERE oa.officer_id=$1 AND oa.area_id=ma.area_id
          AND u.id=oa.officer_id AND u.role='police_officer'
          AND ma.manager_id=$2 AND ma.active_from <= CURRENT_DATE
        RETURNING oa.id`,
@@ -161,7 +161,7 @@ async function listAssignments(managerId) {
             assignment.active_from <= CURRENT_DATE AS active,
             assignment.created_at AS "createdAt",
             json_build_object('id',u.id,'name',u.display_name,'mobile',u.mobile,'areaId',a.id,'area',a.name) AS officer
-       FROM officer_area_assignments assignment JOIN users u ON u.id=assignment.officer_id
+       FROM officer_assignments_with_manager assignment JOIN users u ON u.id=assignment.officer_id
        JOIN area_manager_assignments ma ON ma.manager_id=assignment.manager_id AND ma.manager_id=$1 AND ma.active_from <= CURRENT_DATE
        JOIN areas a ON a.id=ma.area_id AND a.is_active
       ORDER BY assignment.created_at DESC`,
@@ -180,18 +180,18 @@ async function assignOfficer(input, managerId) {
     );
     if (!officer.rowCount) return null;
     const existingAssignment = await client.query(
-      `SELECT manager_id AS "managerId" FROM officer_area_assignments
+      `SELECT area_id AS "areaId" FROM officer_area_assignments
         WHERE officer_id=$1 FOR UPDATE`,
       [input.officerId],
     );
-    if (!canAssignOfficer(existingAssignment.rows[0]?.managerId, managerId))
+    if (!canAssignOfficer(existingAssignment.rows[0]?.areaId, scope.id))
       return null;
     const { rows } = await client.query(
-      `INSERT INTO officer_area_assignments (officer_id,manager_id,active_from)
+      `INSERT INTO officer_area_assignments (officer_id,area_id,active_from)
        VALUES ($1,$2,$3)
        ON CONFLICT (officer_id) DO UPDATE SET active_from=EXCLUDED.active_from
-       RETURNING id,officer_id AS "officerId",manager_id AS "managerId",active_from::text AS "activeFrom",active_from <= CURRENT_DATE AS active,created_at AS "createdAt"`,
-      [input.officerId, managerId, input.activeFrom],
+       RETURNING id,officer_id AS "officerId",area_id AS "areaId",active_from::text AS "activeFrom",active_from <= CURRENT_DATE AS active,created_at AS "createdAt"`,
+      [input.officerId, scope.id, input.activeFrom],
     );
     if (!rows[0].active) {
       await client.query(
@@ -207,12 +207,12 @@ async function assignOfficer(input, managerId) {
       rows[0].id,
       input,
     );
-    return { ...rows[0], areaId: scope.id };
+    return { ...rows[0], managerId };
   });
 }
 
-function canAssignOfficer(existingManagerId, managerId) {
-  return !existingManagerId || existingManagerId === managerId;
+function canAssignOfficer(existingAreaId, areaId) {
+  return !existingAreaId || existingAreaId === areaId;
 }
 
 async function updateAssignmentDate(officerId, activeFrom, managerId) {
@@ -221,10 +221,10 @@ async function updateAssignmentDate(officerId, activeFrom, managerId) {
     if (!scope) return null;
     const { rows } = await client.query(
       `UPDATE officer_area_assignments SET active_from=$3
-       WHERE officer_id=$1 AND manager_id=$2
-       RETURNING id,officer_id AS "officerId",manager_id AS "managerId",
+       WHERE officer_id=$1 AND area_id=$2
+       RETURNING id,officer_id AS "officerId",area_id AS "areaId",
                  active_from::text AS "activeFrom",active_from <= CURRENT_DATE AS active`,
-      [officerId, managerId, activeFrom],
+      [officerId, scope.id, activeFrom],
     );
     if (!rows.length) return null;
     if (!rows[0].active) {
@@ -241,7 +241,7 @@ async function updateAssignmentDate(officerId, activeFrom, managerId) {
       rows[0].id,
       { activeFrom },
     );
-    return { ...rows[0], areaId: scope.id };
+    return { ...rows[0], managerId };
   });
 }
 
@@ -268,7 +268,7 @@ async function listChallans(managerId, filters) {
     AND ($4::text IS NULL OR c.payment_status=$4)
     AND ($5::date IS NULL OR c.issued_at >= $5::date)
     AND ($6::date IS NULL OR c.issued_at < $6::date + INTERVAL '1 day')`;
-  const from = `FROM challans c JOIN vehicles v ON v.id=c.vehicle_id
+  const from = `FROM challan_records c JOIN vehicles v ON v.id=c.vehicle_id
     LEFT JOIN users u ON u.id=c.officer_id`;
 
   const [countResult, itemsResult, officersResult] = await Promise.all([
@@ -293,7 +293,7 @@ async function listChallans(managerId, filters) {
       [...values, pageSize, (filters.page - 1) * pageSize],
     ),
     pool.query(
-      `SELECT DISTINCT u.id,u.display_name AS name FROM challans c
+      `SELECT DISTINCT u.id,u.display_name AS name FROM challan_records c
        JOIN users u ON u.id=c.officer_id WHERE c.area_id=$1 ORDER BY name`,
       [scope.id],
     ),
@@ -319,15 +319,12 @@ async function listAreaActivity(managerId, page = 1) {
     SELECT c.id,'challan' AS type,c.challan_number AS reference,
            'Issued by ' || COALESCE(u.display_name,'Unknown officer') AS description,
            c.issued_at AS "occurredAt"
-      FROM challans c LEFT JOIN users u ON u.id=c.officer_id WHERE c.area_id=$1
+      FROM challan_records c LEFT JOIN users u ON u.id=c.officer_id WHERE c.area_id=$1
     UNION ALL
     SELECT p.id,'payment',c.challan_number,
-           'Payment ' || CASE p.status
-             WHEN 'successful' THEN 'Successful' WHEN 'pending' THEN 'Pending'
-             WHEN 'failed' THEN 'Failed' WHEN 'awaiting_confirmation' THEN 'Awaiting Confirmation'
-             ELSE p.status END || ' · ₹' || p.amount::text,
-           p.updated_at
-      FROM payments p JOIN challans c ON c.id=p.challan_id WHERE c.area_id=$1
+           'Payment recorded · ₹' || p.amount::text,
+           p.created_at
+      FROM payments p JOIN challan_records c ON c.id=p.challan_id WHERE c.area_id=$1
     UNION ALL
     SELECT h.id,'appeal',ap.appeal_reference,
            CASE h.status WHEN 'submitted' THEN 'Submitted'
@@ -335,7 +332,7 @@ async function listAreaActivity(managerId, page = 1) {
              WHEN 'rejected' THEN 'Rejected' ELSE h.status END
            || COALESCE(' · ' || NULLIF(h.note,''),''),h.created_at
       FROM appeal_status_history h JOIN appeals ap ON ap.id=h.appeal_id
-      JOIN challans c ON c.id=ap.challan_id WHERE c.area_id=$1`;
+      JOIN challan_records c ON c.id=ap.challan_id WHERE c.area_id=$1`;
   const [countResult, itemsResult] = await Promise.all([
     pool.query(`SELECT count(*)::int AS total FROM (${events}) activity`, [
       scope.id,
@@ -368,30 +365,30 @@ async function reports(managerId, paymentStatus) {
     pool.query(
       `SELECT count(*)::int AS challans,
               COALESCE(sum(c.total_amount),0)::float8 AS "finesImposed",
-              COALESCE((SELECT sum(p.amount) FROM payments p JOIN challans paid ON paid.id=p.challan_id WHERE paid.area_id=$1 AND p.status='successful' AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=paid.id AND ap.status='approved')),0)::float8 AS "finesCollected",
-              COALESCE((SELECT count(*) FROM challan_violations cv JOIN challans violated ON violated.id=cv.challan_id WHERE violated.area_id=$1 AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=violated.id AND ap.status='approved')),0)::int AS "totalViolations",
-              COALESCE((SELECT count(*) FROM payments p JOIN challans pending ON pending.id=p.challan_id WHERE pending.area_id=$1 AND p.status IN ('pending','awaiting_confirmation') AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=pending.id AND ap.status='approved')),0)::int AS "pendingPayments"
-         FROM challans c
+              COALESCE((SELECT sum(p.amount) FROM payments p JOIN challan_records paid ON paid.id=p.challan_id WHERE paid.area_id=$1 AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=paid.id AND ap.status='approved')),0)::float8 AS "finesCollected",
+              COALESCE((SELECT count(*) FROM challan_violations cv JOIN challan_records violated ON violated.id=cv.challan_id WHERE violated.area_id=$1 AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=violated.id AND ap.status='approved')),0)::int AS "totalViolations",
+              COALESCE((SELECT count(*) FROM challan_records pending WHERE pending.area_id=$1 AND pending.payment_status='unpaid' AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=pending.id AND ap.status='approved')),0)::int AS "pendingPayments"
+         FROM challan_records c
         WHERE c.area_id=$1 AND ($2::text IS NULL OR c.payment_status=$2)
           AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')`,
       [scope.id, paymentStatus || null],
     ),
     pool.query(
       `SELECT COALESCE(v.name,'Unclassified') AS label,count(*)::int AS value FROM challan_violations cv
-       JOIN challans c ON c.id=cv.challan_id LEFT JOIN violation_types v ON v.id=cv.violation_type_id
+       JOIN challan_records c ON c.id=cv.challan_id LEFT JOIN violation_types v ON v.id=cv.violation_type_id
        WHERE c.area_id=$1 AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
        GROUP BY v.name ORDER BY value DESC`,
       [scope.id],
     ),
     pool.query(
-      `SELECT status AS label,count(c.id)::int AS value FROM (VALUES ('paid'),('unpaid'),('awaiting_confirmation')) expected(status)
-       LEFT JOIN challans c ON c.payment_status=expected.status AND c.area_id=$1
+      `SELECT status AS label,count(c.id)::int AS value FROM (VALUES ('paid'),('unpaid')) expected(status)
+       LEFT JOIN challan_records c ON c.payment_status=expected.status AND c.area_id=$1
          AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
        GROUP BY status ORDER BY status`,
       [scope.id],
     ),
     pool.query(
-      `SELECT u.display_name AS label,count(c.id)::int AS value FROM challans c
+      `SELECT u.display_name AS label,count(c.id)::int AS value FROM challan_records c
        JOIN users u ON u.id=c.officer_id
        WHERE c.area_id=$1
          AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
@@ -400,7 +397,7 @@ async function reports(managerId, paymentStatus) {
     ),
     pool.query(
       `SELECT c.id,c.challan_number AS number,c.issued_at AS "issuedAt",c.total_amount::text AS total,c.payment_status AS "paymentStatus"
-       FROM challans c WHERE c.area_id=$1 AND ($2::text IS NULL OR c.payment_status=$2)
+       FROM challan_records c WHERE c.area_id=$1 AND ($2::text IS NULL OR c.payment_status=$2)
          AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
        ORDER BY c.issued_at DESC`,
       [scope.id, paymentStatus || null],
@@ -430,12 +427,12 @@ async function overview(managerId) {
   const report = await reports(managerId);
   const [appeals, recent] = await Promise.all([
     pool.query(
-      `SELECT count(*)::int AS count FROM appeals ap JOIN challans c ON c.id=ap.challan_id WHERE c.area_id=$1 AND ap.status IN ('submitted','under_review')`,
+      `SELECT count(*)::int AS count FROM appeals ap JOIN challan_records c ON c.id=ap.challan_id WHERE c.area_id=$1 AND ap.status IN ('submitted','under_review')`,
       [scope.id],
     ),
     pool.query(
       `SELECT type,label,at FROM (
-         SELECT 'challan' AS type,c.challan_number || ' Issued' AS label,c.issued_at AS at FROM challans c WHERE c.area_id=$1
+         SELECT 'challan' AS type,c.challan_number || ' Issued' AS label,c.issued_at AS at FROM challan_records c WHERE c.area_id=$1
            AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
          UNION ALL
          SELECT 'appeal',ap.appeal_reference || ' ' || CASE h.status
@@ -445,7 +442,7 @@ async function overview(managerId) {
            WHEN 'rejected' THEN 'Rejected'
            ELSE h.status END,h.created_at FROM appeal_status_history h
            JOIN appeals ap ON ap.id=h.appeal_id
-           JOIN challans c ON c.id=ap.challan_id WHERE c.area_id=$1
+           JOIN challan_records c ON c.id=ap.challan_id WHERE c.area_id=$1
        ) activity ORDER BY at DESC LIMIT 5`,
       [scope.id],
     ),
@@ -482,7 +479,7 @@ async function listOfficersWithClient(client, managerId, officerId) {
     `SELECT u.id,u.display_name AS name,u.mobile,u.officer_enabled AS "enabled",a.id AS "areaId",a.name AS area,
             oa.active_from::text AS "assignedAt",oa.active_from <= CURRENT_DATE AS "assignmentActive",
             oa.created_at AS "updatedAt"
-       FROM users u JOIN officer_area_assignments oa ON oa.officer_id=u.id AND oa.manager_id=$1
+       FROM users u JOIN officer_assignments_with_manager oa ON oa.officer_id=u.id AND oa.manager_id=$1
        JOIN area_manager_assignments ma ON ma.manager_id=oa.manager_id AND ma.active_from <= CURRENT_DATE
        JOIN areas a ON a.id=ma.area_id AND a.is_active
       WHERE u.id=$2 AND u.role='police_officer'`,

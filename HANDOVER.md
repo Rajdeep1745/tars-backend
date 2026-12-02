@@ -1,6 +1,8 @@
 # TARS Backend Handover
 
-Updated on 2 December 2026. Frontend routes and UI details are in `../tars-frontend/HANDOVER.md`. Keep credentials, tokens, and other secrets out of source control. Both repository working trees were clean before this handover edit; preserve any later user changes.
+Updated on 3 December 2026. Frontend routes and UI details are in `../tars-frontend/HANDOVER.md`. Keep credentials, tokens, and other secrets out of source control. Preserve user changes in both working trees.
+
+This handover includes chronological history. The 3 December section describes the current schema and payment flow where earlier sections differ.
 
 ## Runtime
 
@@ -12,13 +14,13 @@ npm start
 npm test
 ```
 
-Backend variable names in `.env.example`: `PORT`, `HOST`, `WEB_ORIGIN`, `SESSION_SECRET`, `DATABASE_URL`, and `PAYMENT_SIMULATOR_SECRET`. `dotenv` loads before repositories in `src/index.js` and `src/app.js`. `src/shared/db.js#requireDatabase()` requires a PostgreSQL pool, and `src/index.js` tests connectivity before listening.
+Backend variable names in `.env.example`: `PORT`, `HOST`, `WEB_ORIGIN`, `SESSION_SECRET`, and `DATABASE_URL`. `dotenv` loads before repositories in `src/index.js` and `src/app.js`. `src/shared/db.js#requireDatabase()` requires a PostgreSQL pool, and `src/index.js` tests connectivity before listening.
 
 ## Backend architecture
 
 ### Application composition
 
-`src/app.js` configures JSON parsing (25 MB limit for base64-encoded appeal evidence), CORS, API mounts, the payment callback, and structured 404 responses.
+`src/app.js` configures JSON parsing (25 MB limit for base64-encoded appeal evidence), CORS, API mounts, and structured 404 responses.
 
 ```text
 /api/auth       -> authRouter
@@ -62,11 +64,10 @@ All paths are relative to `/api`.
 
 ### Infrastructure
 
-| Method  | Path                 | Notes                               |
-| ------- | -------------------- | ----------------------------------- |
-| GET     | `/health`            | API health response                 |
-| OPTIONS | Any route            | CORS preflight                      |
-| POST    | `/webhooks/payments` | Requires payment callback signature |
+| Method  | Path      | Notes               |
+| ------- | --------- | ------------------- |
+| GET     | `/health` | API health response |
+| OPTIONS | Any route | CORS preflight      |
 
 ### Administrator (`system_admin`)
 
@@ -87,7 +88,7 @@ Router: `src/modules/administration/administration.routes.js`; repository: `admi
 
 Only the system administrator provisions area managers. `POST /admin/area-managers` uses a transaction to create the mobile account with the fixed `area_manager` role and its jurisdiction assignment. Do not add public manager registration.
 
-`DELETE /admin/area-managers/:id` deletes the user and their area and officer assignment rows in one transaction. Audit events remain; deleted actors' names are retained in audit context. `DELETE /admin/area-manager-assignments/:managerId` deletes only assignment rows, leaving the account unable to sign in as a manager until reassigned. Reassigning deletes the prior assignment rows before insertion. Both actions write audit events.
+`DELETE /admin/area-managers/:id` deletes the manager user and their area manager assignment; officers retain their direct area assignments. Audit events remain, with deleted actors' names in audit context. `DELETE /admin/area-manager-assignments/:managerId` deletes only the manager assignment, leaving the account unable to sign in as a manager until reassigned. Reassigning deletes the prior manager assignment before insertion. Both actions write audit events.
 
 The disposable PostgreSQL integration test exercised mobile OTP, assignment replacement, unassignment, and permanent account deletion.
 
@@ -112,7 +113,7 @@ Router: `src/modules/manager/manager.routes.js`; repository: `manager.repository
 | GET       | `/manager/appeals/:appealId/evidence/:evidenceId` | Jurisdiction-scoped inline evidence view            |
 | PATCH     | `/manager/appeals/:id/status`                     | Status + required decision note                     |
 
-`manager.routes.js#requireScope` calls `manager.repository.js#findScope` before every manager operation. Managers can only list, update, report on, and retrieve evidence for their assigned area. `assignOfficer` refuses to move an officer with an active assignment in another area. A manager cannot access administrator or owner routes through the server-side role middleware.
+`manager.routes.js#requireScope` calls `manager.repository.js#findScope` before every manager operation. Managers can only list, update, report on, and retrieve evidence for their assigned area. `assignOfficer` refuses to move an officer with an active assignment in another area. An officer remains assigned to their area when that area's manager changes or is removed. A manager cannot access administrator or owner routes through the server-side role middleware.
 
 `owner.repository.js#updateManagerAppeal` is transactional: it scope-checks the appeal, changes its status, writes `appeal_status_history`, and creates the owner notification. Approved appeals remove the linked challan from owner challan/dashboard/history/payment views and manager violation report totals; the appeal itself remains in appeal history.
 
@@ -120,7 +121,7 @@ Router: `src/modules/manager/manager.routes.js`; repository: `manager.repository
 
 Officer provisioning is area-derived: `POST /manager/officers` accepts name, a unique 10-digit mobile number, and `activeFrom`. The repository resolves the signed-in manager's area inside its transaction, then creates a user with the fixed `police_officer` role and its assignment. Do not reintroduce a client-controlled area ID. The manager form retains its form element before awaiting the create request so a successful database create is not incorrectly shown as a client-side error.
 
-The manager can edit an assigned officer's name/mobile or assignment start date, change that officer's enabled flag, or delete that officer's assignment. These writes are scoped to the manager's active area and audited. Unassignment leaves the user and past challans intact and makes the officer available for reassignment. `/manager/assignable-officers` lists only officers without any assignment; the assignment write still refuses an officer assigned to another manager. An officer with a future `active_from` is Scheduled in the roster and cannot sign in or access officer routes until that date.
+The manager can edit an assigned officer's name/mobile or assignment start date, change that officer's enabled flag, or delete that officer's assignment. These writes are scoped to the manager's active area and audited. Unassignment leaves the user and past challans intact and makes the officer available for reassignment. `/manager/assignable-officers` lists only officers without any assignment; the assignment write still refuses an officer assigned to another area. An officer with a future `active_from` is Scheduled in the roster and cannot sign in or access officer routes until that date.
 
 The manager officer edit endpoint also accepts optional `activeFrom`, allowing name, mobile, and start date to save in one transaction. Saving a future start date sets `officer_enabled=true`; future officer assignments do the same. The UI shows Scheduled until the date arrives, then derives Active or Inactive from `officer_enabled`. Existing scheduled officers in the local development database were checked on 2 December 2026; none had a disabled account.
 
@@ -132,14 +133,17 @@ Migration 017 enables any previously disabled account with a future officer assi
 
 Router: `src/modules/officer/officer.routes.js`; repository: `officer.repository.js`.
 
-| Method | Path                                  | Behavior                                                                                                                    |
-| ------ | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| GET    | `/officer/overview`                   | Area-scoped field metrics and recent issued records                                                                         |
-| GET    | `/officer/violations`                 | Active violation types with the currently effective fine                                                                    |
-| GET    | `/officer/vehicles?registration=`     | Normalized registration lookup, documents, and pending challan count                                                        |
-| POST   | `/officer/vehicles/:id/verifications` | Persists document-verification outcomes and audit entry                                                                     |
-| POST   | `/officer/challans`                   | Transactionally issues an e-challan, snapshots configured fines, records evidence/audit data, and notifies the linked owner |
-| GET    | `/officer/challans?q=`                | Officer's own issued challans with current payment status                                                                   |
+| Method | Path                                               | Behavior                                                                                                                    |
+| ------ | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/officer/overview`                                | Area-scoped field metrics and recent issued records                                                                         |
+| GET    | `/officer/violations`                              | Active violation types with the currently effective fine                                                                    |
+| GET    | `/officer/vehicles?registration=`                  | Normalized registration lookup, documents, and pending challan count                                                        |
+| GET    | `/officer/vehicles/:id/history`                    | Recorded violation history for the searched vehicle                                                                         |
+| GET    | `/officer/vehicles/:id/unpaid-challans`            | Unpaid challans for the searched vehicle                                                                                    |
+| GET    | `/officer/vehicles/:id/documents/:documentId/file` | Scoped uploaded document file for preview and download                                                                      |
+| POST   | `/officer/vehicles/:id/verifications`              | Persists document-verification outcomes and audit entry                                                                     |
+| POST   | `/officer/challans`                                | Transactionally issues an e-challan, snapshots configured fines, records evidence/audit data, and notifies the linked owner |
+| GET    | `/officer/challans?q=`                             | Officer's own issued challans with current payment status                                                                   |
 
 Every officer endpoint requires an active `officer_area_assignments` record. Challan creation accepts one to ten distinct active violation IDs and up to five base64 PDF, PNG, or JPEG evidence files (15 MB each). Fine totals are calculated server-side; neither the browser nor the officer submits an amount.
 
@@ -147,23 +151,27 @@ Every officer endpoint requires an active `officer_area_assignments` record. Cha
 
 Router: `src/modules/owner/owner.routes.js`; repository: `owner.repository.js`.
 
-| Method    | Path                            | Notes                                                                      |
-| --------- | ------------------------------- | -------------------------------------------------------------------------- |
-| GET       | `/dashboard`                    | Owner metrics and linked vehicles                                          |
-| GET       | `/vehicles`                     | Linked vehicles                                                            |
-| GET       | `/profile`                      | Owner profile                                                              |
-| GET       | `/challans`                     | Optional `paymentStatus=pending` or `paymentStatus=paid` filter            |
-| GET       | `/challans/:id`                 | Challan detail                                                             |
-| GET       | `/vehicles/:id/history`         | Vehicle history                                                            |
-| POST      | `/challans/:id/payment-intents` | Start a payment intent                                                     |
-| GET       | `/payments`                     | Payment history                                                            |
-| GET       | `/payments/:id`                 | Payment detail                                                             |
-| GET, POST | `/appeals`                      | POST accepts up to five PDF, PNG, or video files (15 MB each, base64 JSON) |
-| GET       | `/notifications`                | Owner notifications                                                        |
-| PATCH     | `/notifications/:id/read`       | Mark a notification read                                                   |
-| POST      | `/notifications/read-all`       | Mark all notifications read                                                |
+| Method    | Path                                       | Notes                                                                      |
+| --------- | ------------------------------------------ | -------------------------------------------------------------------------- |
+| GET       | `/dashboard`                               | Owner summary, challans, and vehicles                                      |
+| GET, POST | `/vehicles`                                | List or create directly owned vehicles                                     |
+| GET       | `/vehicles/:id/documents`                  | Current vehicle uploads and shared driving licence                         |
+| POST      | `/vehicles/:id/documents`                  | Upload a new document                                                      |
+| PUT       | `/vehicles/:id/documents/:documentId`      | Update one existing document                                               |
+| GET       | `/vehicles/:id/documents/:documentId/file` | Scoped document file for preview and download                              |
+| GET       | `/profile`                                 | Legacy profile API; no owner profile navigation                            |
+| GET       | `/challans`                                | Challans with optional payment status filter                               |
+| GET       | `/challans/:id`                            | Challan detail                                                             |
+| GET       | `/vehicles/:id/history`                    | Vehicle challan history                                                    |
+| POST      | `/challans/:id/simulated-payment`          | Records a demo payment and marks the challan paid atomically               |
+| GET       | `/payments`                                | Payment history                                                            |
+| GET       | `/payments/:id`                            | Payment detail                                                             |
+| GET, POST | `/appeals`                                 | POST accepts up to five PDF, PNG, or video files (15 MB each, base64 JSON) |
+| GET       | `/notifications`                           | Owner notifications                                                        |
+| PATCH     | `/notifications/:id/read`                  | Mark a notification read                                                   |
+| POST      | `/notifications/read-all`                  | Mark all notifications read                                                |
 
-The current owner handlers call the PostgreSQL repository. Payment starts are persisted intents; final payment state comes through the callback endpoint. Owner appeals and manager decisions read/write the same persisted data. An owner can submit only one appeal per challan. This includes rejected appeals: the challan remains pending until paid, but it cannot be appealed again.
+The current owner handlers call the PostgreSQL repository. The simulated payment route creates one payment and changes the challan to Paid in a transaction; there is no provider callback or intermediate payment state. Owner appeals and manager decisions read/write the same persisted data. An owner can submit only one appeal per challan. This includes rejected appeals: the challan remains unpaid until the demo payment action, but it cannot be appealed again.
 
 `src/modules/dashboard/dashboard.routes.js` serves role-aware data under `/api/dashboard`.
 
@@ -195,7 +203,7 @@ The initial system administrator, Ananya Rao, uses the reserved development mobi
 
 `db/migrations/013_area_schedule_and_address.sql` was applied to the local database on 1 December 2026. It adds `areas.address` with an empty default for existing rows, drops `area_manager_assignments.active_to`, and replaces the two partial unique indexes with unconditional unique manager and area indexes. Reassignment deletes the previous assignment and inserts one new row. Manager assignment status is derived from `active_from` relative to `CURRENT_DATE`; scheduled managers do not receive manager-scoped access before their start date. The latest browser view then showed two assigned managers, one scheduled, across four areas. Existing area addresses are blank until an administrator edits them.
 
-Migration 016 was applied to the local development database on 2 December 2026. It removed `officer_area_assignments.area_id` and `active_to`, added an unconditional unique officer index and a manager/date index, and derives each officer's area through `manager_id -> area_manager_assignments`. One orphaned assignment for Inspector Nikhil Sen under Rohan Das was archived in `officer_assignment_orphans_016` and removed from active assignments because Rohan had no current area. Five valid assignments remained. The account and past challans were retained. Fresh databases use the new table shape in `db/pgadmin-setup.sql`; current optional seeds 004–006 use that schema. Historical seed 003 remains in its original form for its older schema stage.
+Migration 016 was applied to the local development database on 2 December 2026. At that stage it replaced `officer_area_assignments.area_id` with `manager_id`, removed `active_to`, and archived one orphaned assignment for Inspector Nikhil Sen. Migration 020 later replaced `manager_id` with direct `area_id`. Fresh setup and optional seeds 004–006 use the migration 020 schema; historical seed 003 remains for its older schema stage.
 
 System administrators can add and edit areas through `POST /api/admin/areas` and `PATCH /api/admin/areas/:id` with `name`, `address`, and boolean `isActive`. `GET /api/admin/areas` now returns the address and assigned manager status. The area list and overview were verified in the local browser. A disposable database setup run verified the new schema, area create/update, and scheduled manager access behavior.
 
@@ -276,3 +284,15 @@ Owner signup now requires a name, mobile number, and driving licence number. The
 Migration 019 was applied to the local development database. Before migration it contained zero `vehicle_documents`, four uploads, and six old verification rows. After migration the legacy table was absent, all six old reviews were archived, and two latest reviews could be matched to uploaded documents as current reviews. The other archived reviews remain available for audit or recovery. Fresh `db/pgadmin-setup.sql` creates the new schema and seeds four uploaded demo files; it no longer creates `vehicle_documents`.
 
 `tests/database-setup.test.mjs` was updated with the user's explicit permission to check the new schema and seed, verify that an upsert keeps a single current document review, reject a licence duplicate written with hyphens, and correct its outdated officer assignment query. The optional fresh PostgreSQL setup test passed both cases against a disposable database. The standard backend suite passed 43 tests with one optional integration case skipped. This verifies setup and existing mocked flows; the migrated officer save endpoint has not been exercised in an authenticated browser session.
+
+### Direct ownership, area assignments, and payments — 3 December 2026
+
+Migration `020_direct_ownership_and_simulated_payments.sql` is applied to the local development database. It checks for ambiguous vehicle ownership, missing officer areas, and challans without area data before changing the schema. `vehicles.owner_id` is now required; `owner_vehicles` is removed. The owner link rows, payment events and attempts, and notification delivery rows are copied to `retired_operational_records` before the old tables/columns are removed. The local migrated database had five owned vehicles, thirteen challan jurisdiction snapshots, and five retained successful payments. Existing production databases still need this migration applied through their normal deployment process.
+
+`challans.area_id` is removed. `challan_jurisdictions(challan_id, area_id)` preserves the area at issue time so manager reporting and appeal routing keep historical jurisdiction even if an officer later moves. The read view `challan_records` exposes that area to existing scoped queries. `officer_area_assignments.area_id` replaces `manager_id`; the officer's authentication and operational scope now depend directly on the active area, even when its manager assignment is removed. `officer_assignments_with_manager` derives the current manager for manager screens. Manager removal no longer removes an officer's area assignment.
+
+`notification_deliveries` and `payment_events` are removed. A payment record now contains one challan, amount, and payment timestamp, with no provider reference or payment status. An owner payment request writes that record and marks the challan paid in one transaction; a repeated request returns `CHALLAN_ALREADY_PAID`. The old payment intent and callback endpoints and simulator secret are removed. **This is a deliberate demo payment simulation with no external charge or provider confirmation.** It must be replaced or protected before accepting real payments. The direct paid flow is available wherever the application runs, including production mode, as explicitly requested.
+
+Updating an owner document clears a prior `issue_found` or `not_available` review for that document. The upload is then current again unless it has expired. The officer document file endpoint remains authenticated and scoped to the searched vehicle; the frontend now previews the file before offering a download.
+
+`db/pgadmin-setup.sql` now creates the final schema directly and can run twice on a fresh local database. Optional scenario seeds 004–006 were updated for the new tables. Seeds 002–003 remain historical examples for an earlier schema and are not part of the current fresh setup. `tests/database-setup.test.mjs` was updated with the user's explicit authorization. Its disposable PostgreSQL run passed both cases, including fresh setup repeatability, optional seed loading, owner and manager overview, officer login/scope after manager removal, clearing a flagged upload on owner update, and direct paid/idempotency behavior. The standard backend suite passed 43 tests with one optional database case skipped; run `TARS_TEST_SETUP=1 npm test -- --run tests/database-setup.test.mjs` to exercise that case. Modified JS and SQL were formatted with Prettier.

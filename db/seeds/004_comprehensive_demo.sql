@@ -57,10 +57,10 @@ WHERE
   );
 
 INSERT INTO
-  officer_area_assignments (officer_id, manager_id, active_from)
+  officer_area_assignments (officer_id, area_id, active_from)
 SELECT
   officer.id,
-  manager.id,
+  AREA.id,
   DATE '2026-01-01'
 FROM
   users officer
@@ -106,29 +106,28 @@ WHERE
 ON CONFLICT (licence_number) DO NOTHING;
 
 INSERT INTO
-  vehicles (registration_number, make, model)
-VALUES
-  ('KA09MN1001', 'Mahindra', 'XUV300'),
-  ('KA09MN1002', 'TVS', 'Ntorq'),
-  ('KA09SN2001', 'Hyundai', 'i20')
-ON CONFLICT (registration_number) DO NOTHING;
-
-INSERT INTO
-  owner_vehicles (owner_id, vehicle_id)
+  vehicles (owner_id, registration_number, make, model)
 SELECT
   o.id,
-  v.id
+  sample.registration,
+  sample.make,
+  sample.model
 FROM
-  users o
-  JOIN vehicles v ON (
+  (
+    VALUES
+      ('KA09MN1001', 'Mahindra', 'XUV300'),
+      ('KA09MN1002', 'TVS', 'Ntorq'),
+      ('KA09SN2001', 'Hyundai', 'i20')
+  ) AS sample (registration, make, model)
+  JOIN users o ON (
     o.mobile = '9888800001'
-    AND v.registration_number IN ('KA09MN1001', 'KA09MN1002')
+    AND sample.registration IN ('KA09MN1001', 'KA09MN1002')
   )
   OR (
     o.mobile = '9888800002'
-    AND v.registration_number = 'KA09SN2001'
+    AND sample.registration = 'KA09SN2001'
   )
-ON CONFLICT DO NOTHING;
+ON CONFLICT (registration_number) DO NOTHING;
 
 INSERT INTO
   violation_types (
@@ -176,7 +175,6 @@ INSERT INTO
   challans (
     challan_number,
     vehicle_id,
-    area_id,
     officer_id,
     LOCATION,
     issued_at,
@@ -186,7 +184,6 @@ INSERT INTO
 SELECT
   DATA.number,
   v.id,
-  a.id,
   u.id,
   DATA.location,
   DATA.issued_at::timestamptz,
@@ -223,7 +220,7 @@ FROM
         'KR Circle',
         '2026-11-08T17:40:00Z',
         '5000.00',
-        'awaiting_confirmation'
+        'unpaid'
       ),
       (
         'TARS-2026-009004',
@@ -261,6 +258,24 @@ FROM
 ON CONFLICT (challan_number) DO NOTHING;
 
 INSERT INTO
+  challan_jurisdictions (challan_id, area_id)
+SELECT
+  c.id,
+  a.id
+FROM
+  challans c
+  JOIN (
+    VALUES
+      ('TARS-2026-009001', 'Mysuru Central'),
+      ('TARS-2026-009002', 'Mysuru Central'),
+      ('TARS-2026-009003', 'Mysuru Central'),
+      ('TARS-2026-009004', 'Mysuru East'),
+      ('TARS-2026-009005', 'Mysuru East')
+  ) AS sample (number, area) ON sample.number = c.challan_number
+  JOIN areas a ON a.name = sample.area
+ON CONFLICT (challan_id) DO NOTHING;
+
+INSERT INTO
   challan_violations (challan_id, violation_type_id, fine_snapshot)
 SELECT
   c.id,
@@ -289,51 +304,18 @@ WHERE
   );
 
 INSERT INTO
-  payments (challan_id, provider_reference, amount, status)
+  payments (challan_id, amount)
 SELECT
   c.id,
-  DATA.reference,
-  DATA.amount::NUMERIC,
-  DATA.status
+  DATA.amount::NUMERIC
 FROM
   (
     VALUES
-      (
-        'TARS-2026-009002',
-        'PAY-2026-DEMO-MYSURU-001',
-        '500.00',
-        'successful'
-      ),
-      (
-        'TARS-2026-009003',
-        'PAY-2026-DEMO-MYSURU-002',
-        '5000.00',
-        'awaiting_confirmation'
-      ),
-      (
-        'TARS-2026-009005',
-        'PAY-2026-DEMO-EAST-001',
-        '1000.00',
-        'successful'
-      )
-  ) AS DATA (number, reference, amount, status)
+      ('TARS-2026-009002', '500.00'),
+      ('TARS-2026-009005', '1000.00')
+  ) AS DATA (number, amount)
   JOIN challans c ON c.challan_number = DATA.number
-ON CONFLICT (provider_reference) DO NOTHING;
-
-INSERT INTO
-  payment_events (payment_id, provider_event_id, status)
-SELECT
-  p.id,
-  'EVT-' || p.provider_reference,
-  p.status
-FROM
-  payments p
-WHERE
-  p.provider_reference IN (
-    'PAY-2026-DEMO-MYSURU-001',
-    'PAY-2026-DEMO-EAST-001'
-  )
-ON CONFLICT (provider_event_id) DO NOTHING;
+ON CONFLICT (challan_id) DO NOTHING;
 
 INSERT INTO
   appeals (

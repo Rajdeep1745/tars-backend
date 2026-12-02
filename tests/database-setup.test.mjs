@@ -39,6 +39,9 @@ describe("single-file development database setup", () => {
     expect(setup).toMatch(/INSERT INTO\s+officer_area_assignments/i);
     expect(setup).toMatch(/INSERT INTO\s+owner_document_uploads/i);
     expect(setup).toMatch(/INSERT INTO\s+payments/i);
+    expect(setup).not.toMatch(
+      /CREATE TABLE IF NOT EXISTS\s+(owner_vehicles|payment_events|notification_deliveries)\b/i,
+    );
     expect(setup).toMatch(/INSERT INTO\s+appeals/i);
     expect(setup).toMatch(/\bCOMMIT;\s*$/);
   });
@@ -86,7 +89,7 @@ describe("single-file development database setup", () => {
           expect(firstCounts.rows[0]).toMatchObject({
             violations: 7,
             challans: 9,
-            payments: 3,
+            payments: 2,
             appeals: 4,
             documents: 4,
           });
@@ -118,9 +121,9 @@ describe("single-file development database setup", () => {
             SELECT officer.mobile, manager.mobile AS "managerMobile", area.name AS area
               FROM users officer
               JOIN officer_area_assignments assignment ON assignment.officer_id = officer.id AND assignment.active_from <= CURRENT_DATE
-              JOIN users manager ON manager.id = assignment.manager_id
-              JOIN area_manager_assignments manager_assignment ON manager_assignment.manager_id = manager.id
-              JOIN areas area ON area.id = manager_assignment.area_id
+              JOIN areas area ON area.id = assignment.area_id
+              JOIN area_manager_assignments manager_assignment ON manager_assignment.area_id = area.id
+              JOIN users manager ON manager.id = manager_assignment.manager_id
              WHERE officer.mobile = '0000000005'
           `);
           expect(officer.rows).toEqual([
@@ -149,6 +152,15 @@ describe("single-file development database setup", () => {
               (SELECT count(*)::int FROM owner_document_uploads) AS documents
           `);
           expect(secondCounts.rows[0]).toEqual(firstCounts.rows[0]);
+
+          for (const seedPath of [
+            "db/seeds/004_comprehensive_demo.sql",
+            "db/seeds/005_manager_scenarios.sql",
+            "db/seeds/006_appeal_scenarios.sql",
+          ]) {
+            const seed = await readFile(seedPath, "utf8");
+            await client.query(seed);
+          }
 
           const legacyTables = await client.query(`
             SELECT table_name FROM information_schema.tables
@@ -180,6 +192,9 @@ describe("single-file development database setup", () => {
           const staff = require("../src/modules/auth/staff.repository.js");
           const authentication = require("../src/modules/auth/auth.repository.js");
           const ownerRepository = require("../src/modules/owner/owner.repository.js");
+          const ownerDocuments = require("../src/modules/owner/owner.documents.repository.js");
+          const officerRepository = require("../src/modules/officer/officer.repository.js");
+          const managerRepository = require("../src/modules/manager/manager.repository.js");
 
           try {
             const admin = await staff.findByMobile("0000000000");
@@ -220,6 +235,80 @@ describe("single-file development database setup", () => {
               "719346",
             );
             expect(ownerSession.user.role).toBe("vehicle_owner");
+            const dashboard = await ownerRepository.ownerDashboard(
+              verifiedOwner.id,
+            );
+            expect(dashboard.vehicles.length).toBeGreaterThan(0);
+            const manager = await staff.findByMobile("0000000004");
+            expect(await managerRepository.overview(manager.id)).toBeTruthy();
+            const fieldOfficer = await staff.findByMobile("0000000005");
+            expect(
+              await officerRepository.overview(fieldOfficer.id),
+            ).toBeTruthy();
+            const northOfficer = await staff.findByMobile("0000000014");
+            await client.query(
+              `DELETE FROM area_manager_assignments
+               WHERE area_id=(SELECT id FROM areas WHERE name='Demo North Ward')`,
+            );
+            expect(await staff.findByMobile("0000000014")).toMatchObject({
+              id: northOfficer.id,
+              area: "Demo North Ward",
+            });
+            expect(
+              await officerRepository.overview(northOfficer.id),
+            ).toBeTruthy();
+
+            const vehicle = dashboard.vehicles.find(
+              (item) => item.registration === "KA01AB1234",
+            );
+            const documents = await ownerDocuments.listDocuments(
+              verifiedOwner.id,
+              vehicle.id,
+            );
+            const document = documents.find(
+              (item) => item.type === "registration_certificate",
+            );
+            await client.query(
+              `INSERT INTO document_verifications (document_id,officer_id,outcome)
+               VALUES ($1,$2,'issue_found')
+               ON CONFLICT (document_id) DO UPDATE SET outcome='issue_found'`,
+              [document.id, fieldOfficer.id],
+            );
+            await ownerDocuments.saveDocument(
+              verifiedOwner.id,
+              vehicle.id,
+              {
+                type: document.type,
+                customName: document.customName,
+                number: document.number,
+                validUntil: document.validUntil,
+              },
+              document.id,
+            );
+            const refreshedDocuments = await ownerDocuments.listDocuments(
+              verifiedOwner.id,
+              vehicle.id,
+            );
+            expect(
+              refreshedDocuments.find((item) => item.id === document.id)
+                .verificationOutcome,
+            ).toBeNull();
+
+            const unpaid = await client.query(
+              `SELECT c.id,v.owner_id FROM challans c JOIN vehicles v ON v.id=c.vehicle_id
+               WHERE c.challan_number='TARS-2026-009001'`,
+            );
+            const paid = await ownerRepository.completeSimulatedPayment(
+              unpaid.rows[0].owner_id,
+              unpaid.rows[0].id,
+            );
+            expect(paid.status).toBe("paid");
+            expect(
+              await ownerRepository.completeSimulatedPayment(
+                unpaid.rows[0].owner_id,
+                unpaid.rows[0].id,
+              ),
+            ).toEqual({ error: "CHALLAN_ALREADY_PAID" });
             expect(
               await ownerRepository.registerOwner(
                 "Duplicate Licence",

@@ -34,8 +34,7 @@ async function findScope(officerId, client = requireDatabase()) {
   const { rows } = await client.query(
     `SELECT u.id AS "officerId",u.display_name AS "officerName",a.id AS "areaId",a.name AS area
        FROM users u JOIN officer_area_assignments oa ON oa.officer_id=u.id AND oa.active_from <= CURRENT_DATE
-       JOIN area_manager_assignments ma ON ma.manager_id=oa.manager_id AND ma.active_from <= CURRENT_DATE
-       JOIN areas a ON a.id=ma.area_id AND a.is_active
+       JOIN areas a ON a.id=oa.area_id AND a.is_active
       WHERE u.id=$1 AND u.role='police_officer' AND u.officer_enabled LIMIT 1`,
     [officerId],
   );
@@ -50,8 +49,8 @@ async function getVehicleByRegistration(officerId, registration) {
             owner.id AS "ownerId",owner.display_name AS "ownerName",owner.mobile AS "ownerMobile",
             COALESCE((SELECT count(*) FROM challans c WHERE c.vehicle_id=v.id AND c.payment_status <> 'paid'
               AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')),0)::int AS "pendingChallans"
-       FROM vehicles v LEFT JOIN owner_vehicles ov ON ov.vehicle_id=v.id
-       LEFT JOIN users owner ON owner.id=ov.owner_id
+       FROM vehicles v
+       LEFT JOIN users owner ON owner.id=v.owner_id
       WHERE upper(replace(replace(v.registration_number,' ',''),'-',''))=$1 LIMIT 1`,
     [normaliseRegistration(registration)],
   );
@@ -84,7 +83,7 @@ async function getVehicleDocumentFile(officerId, vehicleId, documentId) {
        FROM owner_document_uploads d
       WHERE d.id=$2 AND (d.vehicle_id=$1 OR
         (d.document_type='driving_licence' AND EXISTS (
-          SELECT 1 FROM owner_vehicles ov WHERE ov.vehicle_id=$1 AND ov.owner_id=d.owner_id
+          SELECT 1 FROM vehicles ov WHERE ov.id=$1 AND ov.owner_id=d.owner_id
         )))`,
     [vehicleId, documentId],
   );
@@ -105,8 +104,8 @@ async function verifyDocuments(officerId, vehicleId, verifications) {
       `SELECT d.id FROM owner_document_uploads d
         WHERE d.id=ANY($1::uuid[]) AND (d.vehicle_id=$2 OR
           (d.document_type='driving_licence' AND EXISTS (
-            SELECT 1 FROM owner_vehicles ov
-             WHERE ov.owner_id=d.owner_id AND ov.vehicle_id=$2)))`,
+            SELECT 1 FROM vehicles ov
+             WHERE ov.owner_id=d.owner_id AND ov.id=$2)))`,
       [documentIds, vehicleId],
     );
     if (available.rowCount !== documentIds.length)
@@ -175,12 +174,16 @@ async function createChallan(officerId, input) {
       0,
     );
     const inserted = await client.query(
-      `INSERT INTO challans (challan_number,vehicle_id,area_id,officer_id,location,total_amount,payment_status)
-       VALUES ('CHL-' || to_char(CURRENT_DATE,'YYYY') || '-' || upper(substr(replace(gen_random_uuid()::text,'-',''),1,10)), $1,$2,$3,$4,$5,'unpaid')
+      `INSERT INTO challans (challan_number,vehicle_id,officer_id,location,total_amount,payment_status)
+       VALUES ('CHL-' || to_char(CURRENT_DATE,'YYYY') || '-' || upper(substr(replace(gen_random_uuid()::text,'-',''),1,10)), $1,$2,$3,$4,'unpaid')
        RETURNING id,challan_number AS number,issued_at AS "issuedAt",location,total_amount::text AS total,payment_status AS "paymentStatus"`,
-      [input.vehicleId, scope.areaId, officerId, input.location, total],
+      [input.vehicleId, officerId, input.location, total],
     );
     const challan = inserted.rows[0];
+    await client.query(
+      "INSERT INTO challan_jurisdictions (challan_id,area_id) VALUES ($1,$2)",
+      [challan.id, scope.areaId],
+    );
     for (const rule of rules.rows)
       await client.query(
         "INSERT INTO challan_violations (challan_id,violation_type_id,fine_snapshot) VALUES ($1,$2,$3)",
@@ -193,7 +196,7 @@ async function createChallan(officerId, input) {
         [challan.id, file.name, file.type, file.data, file.size],
       );
     const owner = await client.query(
-      "SELECT owner.id FROM owner_vehicles ov JOIN users owner ON owner.id=ov.owner_id WHERE ov.vehicle_id=$1 LIMIT 1",
+      "SELECT owner.id FROM vehicles ov JOIN users owner ON owner.id=ov.owner_id WHERE ov.id=$1 LIMIT 1",
       [input.vehicleId],
     );
     if (owner.rowCount)

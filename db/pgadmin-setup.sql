@@ -68,18 +68,12 @@ CREATE INDEX IF NOT EXISTS audit_logs_actor_created_idx ON audit_logs (actor_id,
 
 CREATE TABLE IF NOT EXISTS vehicles (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_id UUID NOT NULL REFERENCES users (id),
   registration_number TEXT UNIQUE NOT NULL,
   make TEXT NOT NULL,
   model TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS owner_vehicles (
-  owner_id UUID NOT NULL REFERENCES users (id),
-  vehicle_id UUID NOT NULL REFERENCES vehicles (id),
-  approved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  PRIMARY KEY (owner_id, vehicle_id)
 );
 
 CREATE TABLE IF NOT EXISTS driver_licences (
@@ -94,13 +88,29 @@ CREATE TABLE IF NOT EXISTS challans (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   challan_number TEXT UNIQUE NOT NULL,
   vehicle_id UUID NOT NULL REFERENCES vehicles (id),
-  area_id UUID REFERENCES areas (id),
+  officer_id UUID REFERENCES users (id),
+  LOCATION TEXT,
   issued_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   total_amount NUMERIC(12, 2) NOT NULL CHECK (total_amount >= 0),
   payment_status TEXT NOT NULL DEFAULT 'unpaid',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS challan_jurisdictions (
+  challan_id UUID PRIMARY KEY REFERENCES challans (id) ON DELETE CASCADE,
+  area_id UUID NOT NULL REFERENCES areas (id)
+);
+
+CREATE INDEX IF NOT EXISTS challan_jurisdictions_area_idx ON challan_jurisdictions (area_id);
+
+CREATE OR REPLACE VIEW challan_records AS
+SELECT
+  challan.*,
+  jurisdiction.area_id
+FROM
+  challans challan
+  JOIN challan_jurisdictions jurisdiction ON jurisdiction.challan_id = challan.id;
 
 CREATE TABLE IF NOT EXISTS challan_violations (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -121,20 +131,10 @@ CREATE TABLE IF NOT EXISTS evidence_files (
 
 CREATE TABLE IF NOT EXISTS payments (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  challan_id UUID NOT NULL REFERENCES challans (id),
-  provider_reference TEXT UNIQUE NOT NULL,
+  challan_id UUID NOT NULL UNIQUE REFERENCES challans (id),
   amount NUMERIC(12, 2) NOT NULL CHECK (amount > 0),
-  status TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS payment_events (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  payment_id UUID NOT NULL REFERENCES payments (id),
-  provider_event_id TEXT UNIQUE NOT NULL,
-  status TEXT NOT NULL,
-  received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS appeals (
@@ -173,37 +173,29 @@ CREATE TABLE IF NOT EXISTS notifications (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS notification_deliveries (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  notification_id UUID NOT NULL REFERENCES notifications (id),
-  channel TEXT NOT NULL,
-  status TEXT NOT NULL,
-  attempt_count SMALLINT NOT NULL DEFAULT 0,
-  delivered_at TIMESTAMPTZ,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
 CREATE TABLE IF NOT EXISTS officer_area_assignments (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   officer_id UUID NOT NULL REFERENCES users (id),
-  manager_id UUID NOT NULL REFERENCES users (id),
+  area_id UUID NOT NULL REFERENCES areas (id),
   active_from DATE NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-ALTER TABLE challans
-ADD COLUMN IF NOT EXISTS officer_id UUID REFERENCES users (id);
-
-ALTER TABLE challans
-ADD COLUMN IF NOT EXISTS LOCATION TEXT;
-
 CREATE UNIQUE INDEX IF NOT EXISTS officer_assignment_unique_officer_idx ON officer_area_assignments (officer_id);
 
-CREATE INDEX IF NOT EXISTS officer_assignment_manager_idx ON officer_area_assignments (manager_id, active_from DESC);
+CREATE INDEX IF NOT EXISTS officer_assignment_area_idx ON officer_area_assignments (area_id, active_from DESC);
+
+CREATE OR REPLACE VIEW officer_assignments_with_manager AS
+SELECT
+  assignment.*,
+  manager_assignment.manager_id
+FROM
+  officer_area_assignments assignment
+  LEFT JOIN area_manager_assignments manager_assignment ON manager_assignment.area_id = assignment.area_id;
 
 CREATE INDEX IF NOT EXISTS challans_vehicle_issued_idx ON challans (vehicle_id, issued_at DESC);
 
-CREATE INDEX IF NOT EXISTS payments_challan_status_idx ON payments (challan_id, status);
+CREATE INDEX IF NOT EXISTS vehicles_owner_idx ON vehicles (owner_id);
 
 CREATE INDEX IF NOT EXISTS appeals_owner_submitted_idx ON appeals (owner_id, submitted_at DESC);
 
@@ -373,30 +365,25 @@ WHERE
 ON CONFLICT (licence_number) DO NOTHING;
 
 INSERT INTO
-  vehicles (registration_number, make, model)
-VALUES
-  ('KA01AB1234', 'Tata Nexon', 'SUV'),
-  ('KA03CD5678', 'Honda City', 'Sedan')
-ON CONFLICT (registration_number) DO NOTHING;
-
-INSERT INTO
-  owner_vehicles (owner_id, vehicle_id)
+  vehicles (registration_number, make, model, owner_id)
 SELECT
-  o.id,
-  v.id
+  sample.registration,
+  sample.make,
+  sample.model,
+  owner.id
 FROM
-  users o
-  CROSS JOIN vehicles v
-WHERE
-  o.mobile = '9876543210'
-  AND v.registration_number IN ('KA01AB1234', 'KA03CD5678')
-ON CONFLICT DO NOTHING;
+  (
+    VALUES
+      ('KA01AB1234', 'Tata Nexon', 'SUV'),
+      ('KA03CD5678', 'Honda City', 'Sedan')
+  ) AS sample (registration, make, model)
+  JOIN users owner ON owner.mobile = '9876543210'
+ON CONFLICT (registration_number) DO NOTHING;
 
 INSERT INTO
   challans (
     challan_number,
     vehicle_id,
-    area_id,
     issued_at,
     total_amount,
     payment_status
@@ -404,7 +391,6 @@ INSERT INTO
 SELECT
   'TARS-2026-000184',
   v.id,
-  a.id,
   '2026-11-05T08:30:00Z',
   1500.00,
   'unpaid'
@@ -430,7 +416,6 @@ INSERT INTO
   challans (
     challan_number,
     vehicle_id,
-    area_id,
     issued_at,
     total_amount,
     payment_status
@@ -438,7 +423,6 @@ INSERT INTO
 SELECT
   DATA.number,
   v.id,
-  a.id,
   DATA.issued_at::timestamptz,
   DATA.amount::NUMERIC,
   DATA.payment_status
@@ -596,10 +580,10 @@ SET
   fine_effective_from = EXCLUDED.fine_effective_from;
 
 INSERT INTO
-  officer_area_assignments (officer_id, manager_id, active_from)
+  officer_area_assignments (officer_id, area_id, active_from)
 SELECT
   officer.id,
-  manager.id,
+  AREA.id,
   CURRENT_DATE
 FROM
   users officer
@@ -708,10 +692,10 @@ WHERE
   );
 
 INSERT INTO
-  officer_area_assignments (officer_id, manager_id, active_from)
+  officer_area_assignments (officer_id, area_id, active_from)
 SELECT
   officer.id,
-  manager.id,
+  AREA.id,
   DATE '2026-01-01'
 FROM
   users officer
@@ -757,29 +741,21 @@ WHERE
 ON CONFLICT (licence_number) DO NOTHING;
 
 INSERT INTO
-  vehicles (registration_number, make, model)
-VALUES
-  ('KA09MN1001', 'Mahindra', 'XUV300'),
-  ('KA09MN1002', 'TVS', 'Ntorq'),
-  ('KA09SN2001', 'Hyundai', 'i20')
-ON CONFLICT (registration_number) DO NOTHING;
-
-INSERT INTO
-  owner_vehicles (owner_id, vehicle_id)
+  vehicles (registration_number, make, model, owner_id)
 SELECT
-  o.id,
-  v.id
+  sample.registration,
+  sample.make,
+  sample.model,
+  owner.id
 FROM
-  users o
-  JOIN vehicles v ON (
-    o.mobile = '9888800001'
-    AND v.registration_number IN ('KA09MN1001', 'KA09MN1002')
-  )
-  OR (
-    o.mobile = '9888800002'
-    AND v.registration_number = 'KA09SN2001'
-  )
-ON CONFLICT DO NOTHING;
+  (
+    VALUES
+      ('KA09MN1001', 'Mahindra', 'XUV300', '9888800001'),
+      ('KA09MN1002', 'TVS', 'Ntorq', '9888800001'),
+      ('KA09SN2001', 'Hyundai', 'i20', '9888800002')
+  ) AS sample (registration, make, model, mobile)
+  JOIN users owner ON owner.mobile = sample.mobile
+ON CONFLICT (registration_number) DO NOTHING;
 
 INSERT INTO
   violation_types (
@@ -827,7 +803,6 @@ INSERT INTO
   challans (
     challan_number,
     vehicle_id,
-    area_id,
     officer_id,
     LOCATION,
     issued_at,
@@ -837,7 +812,6 @@ INSERT INTO
 SELECT
   DATA.number,
   v.id,
-  a.id,
   u.id,
   DATA.location,
   DATA.issued_at::timestamptz,
@@ -874,7 +848,7 @@ FROM
         'KR Circle',
         '2026-11-08T17:40:00Z',
         '5000.00',
-        'awaiting_confirmation'
+        'unpaid'
       ),
       (
         'TARS-2026-009004',
@@ -912,6 +886,28 @@ FROM
 ON CONFLICT (challan_number) DO NOTHING;
 
 INSERT INTO
+  challan_jurisdictions (challan_id, area_id)
+SELECT
+  challan.id,
+  area.id
+FROM
+  (
+    VALUES
+      ('TARS-2026-000184', 'Bengaluru Central'),
+      ('TARS-2026-000185', 'Bengaluru Central'),
+      ('TARS-2026-000186', 'Bengaluru Central'),
+      ('TARS-2026-000187', 'Bengaluru Central'),
+      ('TARS-2026-009001', 'Mysuru Central'),
+      ('TARS-2026-009002', 'Mysuru Central'),
+      ('TARS-2026-009003', 'Mysuru Central'),
+      ('TARS-2026-009004', 'Mysuru East'),
+      ('TARS-2026-009005', 'Mysuru East')
+  ) AS sample (challan_number, area_name)
+  JOIN challans challan ON challan.challan_number = sample.challan_number
+  JOIN areas area ON area.name = sample.area_name
+ON CONFLICT (challan_id) DO NOTHING;
+
+INSERT INTO
   challan_violations (challan_id, violation_type_id, fine_snapshot)
 SELECT
   c.id,
@@ -940,51 +936,18 @@ WHERE
   );
 
 INSERT INTO
-  payments (challan_id, provider_reference, amount, status)
+  payments (challan_id, amount)
 SELECT
   c.id,
-  DATA.reference,
-  DATA.amount::NUMERIC,
-  DATA.status
+  DATA.amount::NUMERIC
 FROM
   (
     VALUES
-      (
-        'TARS-2026-009002',
-        'PAY-2026-DEMO-MYSURU-001',
-        '500.00',
-        'successful'
-      ),
-      (
-        'TARS-2026-009003',
-        'PAY-2026-DEMO-MYSURU-002',
-        '5000.00',
-        'awaiting_confirmation'
-      ),
-      (
-        'TARS-2026-009005',
-        'PAY-2026-DEMO-EAST-001',
-        '1000.00',
-        'successful'
-      )
-  ) AS DATA (number, reference, amount, status)
+      ('TARS-2026-009002', '500.00'),
+      ('TARS-2026-009005', '1000.00')
+  ) AS DATA (number, amount)
   JOIN challans c ON c.challan_number = DATA.number
-ON CONFLICT (provider_reference) DO NOTHING;
-
-INSERT INTO
-  payment_events (payment_id, provider_event_id, status)
-SELECT
-  p.id,
-  'EVT-' || p.provider_reference,
-  p.status
-FROM
-  payments p
-WHERE
-  p.provider_reference IN (
-    'PAY-2026-DEMO-MYSURU-001',
-    'PAY-2026-DEMO-EAST-001'
-  )
-ON CONFLICT (provider_event_id) DO NOTHING;
+ON CONFLICT (challan_id) DO NOTHING;
 
 INSERT INTO
   appeals (
@@ -1179,7 +1142,7 @@ INSERT INTO
     byte_size
   )
 SELECT
-  ov.owner_id,
+  vehicle.owner_id,
   vehicle.id,
   sample.document_type,
   sample.document_number,
@@ -1230,7 +1193,6 @@ FROM
     valid_until
   )
   JOIN vehicles vehicle ON vehicle.registration_number = sample.registration
-  JOIN owner_vehicles ov ON ov.vehicle_id = vehicle.id
 ON CONFLICT DO NOTHING;
 
 COMMIT;

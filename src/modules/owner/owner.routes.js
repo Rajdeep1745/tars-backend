@@ -391,39 +391,7 @@ router.get("/vehicles/:id/history", async (request, response) => {
     return unavailable(response, "Vehicle history is temporarily unavailable.");
   }
 });
-router.post("/challans/:id/payment-intents", async (request, response) => {
-  try {
-    const result = await repository.startPayment(
-      ownerId(request),
-      request.params.id,
-    );
-    if (result.error === "CHALLAN_NOT_FOUND")
-      return failure(
-        response,
-        404,
-        result.error,
-        "Challan record was not found.",
-      );
-    if (result.error)
-      return failure(
-        response,
-        409,
-        result.error,
-        "This challan has already been paid.",
-      );
-    return success(response, { ...result.payment, reused: result.reused });
-  } catch {
-    return unavailable(response, "The payment request could not be saved.");
-  }
-});
 router.post("/challans/:id/simulated-payment", async (request, response) => {
-  if (process.env.NODE_ENV === "production")
-    return failure(
-      response,
-      503,
-      "PAYMENT_UNAVAILABLE",
-      "Demo payments are unavailable in production.",
-    );
   if (!z.string().uuid().safeParse(request.params.id).success)
     return failure(
       response,

@@ -31,7 +31,7 @@ function isAllowedDocumentFile(file) {
 
 async function ownsVehicle(client, ownerId, vehicleId) {
   const result = await client.query(
-    "SELECT 1 FROM owner_vehicles WHERE owner_id=$1 AND vehicle_id=$2",
+    "SELECT 1 FROM vehicles WHERE owner_id=$1 AND id=$2",
     [ownerId, vehicleId],
   );
   return result.rowCount > 0;
@@ -145,21 +145,24 @@ async function saveDocumentWithClient(
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,decode($9,'base64'),$10) RETURNING id`,
         params,
       );
+  if (documentId) {
+    await client.query(
+      `DELETE FROM document_verifications
+       WHERE document_id=$1 AND outcome IN ('issue_found','not_available')`,
+      [documentId],
+    );
+  }
   return { id: rows[0].id };
 }
 
 async function createVehicle(ownerId, input) {
   return transaction(async (client) => {
     const { rows } = await client.query(
-      `INSERT INTO vehicles (registration_number,make,model)
-       VALUES ($1,$2,$3) RETURNING id`,
-      [input.registration, input.make, input.model],
+      `INSERT INTO vehicles (registration_number,make,model,owner_id)
+       VALUES ($1,$2,$3,$4) RETURNING id`,
+      [input.registration, input.make, input.model, ownerId],
     );
     const vehicleId = rows[0].id;
-    await client.query(
-      "INSERT INTO owner_vehicles (owner_id,vehicle_id) VALUES ($1,$2)",
-      [ownerId, vehicleId],
-    );
     for (const document of input.documents) {
       const result = await saveDocumentWithClient(
         client,

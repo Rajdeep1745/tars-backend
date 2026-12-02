@@ -6,7 +6,6 @@ INSERT INTO
   challans (
     challan_number,
     vehicle_id,
-    area_id,
     officer_id,
     location,
     issued_at,
@@ -16,7 +15,6 @@ INSERT INTO
 SELECT
   sample.number,
   vehicle.id,
-  area.id,
   officer.id,
   sample.location,
   CURRENT_TIMESTAMP - sample.days_ago * INTERVAL '1 day',
@@ -60,6 +58,18 @@ FROM
 ON CONFLICT (challan_number) DO NOTHING;
 
 INSERT INTO
+  challan_jurisdictions (challan_id, area_id)
+SELECT
+  challan.id,
+  area.id
+FROM
+  challans challan
+  JOIN areas area ON area.name = 'Demo North Ward'
+WHERE
+  challan.challan_number LIKE 'TARS-DEMO-APPEAL-%'
+ON CONFLICT (challan_id) DO NOTHING;
+
+INSERT INTO
   challan_violations (challan_id, violation_type_id, fine_snapshot)
 SELECT
   challan.id,
@@ -98,7 +108,7 @@ INSERT INTO
   )
 SELECT
   sample.reference,
-  owner_vehicle.owner_id,
+  vehicle.owner_id,
   challan.id,
   sample.reason,
   sample.status,
@@ -143,18 +153,7 @@ FROM
     updated_days_ago
   )
   JOIN challans challan ON challan.challan_number = sample.number
-  JOIN LATERAL (
-    SELECT
-      owner_id
-    FROM
-      owner_vehicles
-    WHERE
-      vehicle_id = challan.vehicle_id
-    ORDER BY
-      owner_id
-    LIMIT
-      1
-  ) owner_vehicle ON true
+  JOIN vehicles vehicle ON vehicle.id = challan.vehicle_id
 ON CONFLICT (appeal_reference) DO NOTHING;
 
 INSERT INTO

@@ -26,8 +26,7 @@ async function verifyAccount(request, response, next) {
          AND (u.role <> 'police_officer' OR (
            u.officer_enabled AND EXISTS (
              SELECT 1 FROM officer_area_assignments oa
-             JOIN area_manager_assignments ma ON ma.manager_id=oa.manager_id AND ma.active_from <= CURRENT_DATE
-             JOIN areas a ON a.id=ma.area_id AND a.is_active
+             JOIN areas a ON a.id=oa.area_id AND a.is_active
              WHERE oa.officer_id=u.id AND oa.active_from <= CURRENT_DATE
            )
          ))`,
