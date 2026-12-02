@@ -113,6 +113,39 @@ router.get("/vehicles", async (request, response) => {
     );
   }
 });
+router.get("/vehicles/:id/history", async (request, response) => {
+  if (!(await scoped(request, response))) return;
+  if (!z.string().uuid().safeParse(request.params.id).success)
+    return failure(
+      response,
+      400,
+      "VALIDATION_ERROR",
+      "Enter a valid vehicle ID.",
+    );
+  try {
+    const result = await repository.vehicleHistory(
+      request.session.userId,
+      request.params.id,
+    );
+    if (!result)
+      return failure(
+        response,
+        403,
+        "JURISDICTION_ASSIGNMENT_REQUIRED",
+        "An active operational area assignment is required.",
+      );
+    return result.error
+      ? failure(response, 404, result.error, "Vehicle was not found.")
+      : success(response, result);
+  } catch {
+    return failure(
+      response,
+      503,
+      "DATABASE_UNAVAILABLE",
+      "Vehicle history is temporarily unavailable.",
+    );
+  }
+});
 router.post("/vehicles/:id/verifications", async (request, response) => {
   if (!(await scoped(request, response))) return;
   const body = parse(

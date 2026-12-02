@@ -205,6 +205,28 @@ async function listIssuedChallans(officerId, query = "") {
   return rows;
 }
 
+async function vehicleHistory(
+  officerId,
+  vehicleId,
+  client = requireDatabase(),
+) {
+  if (!(await findScope(officerId, client))) return null;
+  const vehicle = await client.query("SELECT id FROM vehicles WHERE id=$1", [
+    vehicleId,
+  ]);
+  if (!vehicle.rowCount) return { error: "VEHICLE_NOT_FOUND" };
+  const { rows } = await client.query(
+    `SELECT cv.id,c.challan_number AS number,COALESCE(vt.code,'Unavailable') AS code,COALESCE(vt.name,'Violation record') AS name,COALESCE(vt.description,'') AS description,
+            c.issued_at AS "issuedAt",c.location,c.payment_status AS "paymentStatus",
+            cv.fine_snapshot::text AS amount
+       FROM challans c JOIN challan_violations cv ON cv.challan_id=c.id
+       LEFT JOIN violation_types vt ON vt.id=cv.violation_type_id
+      WHERE c.vehicle_id=$1 ORDER BY c.issued_at DESC,c.id,cv.id`,
+    [vehicleId],
+  );
+  return rows;
+}
+
 async function overview(officerId) {
   const scope = await findScope(officerId);
   if (!scope) return null;
@@ -220,10 +242,10 @@ async function overview(officerId) {
     officer: { name: scope.officerName, area: scope.area },
     area: { id: scope.areaId, name: scope.area },
     metrics: [
-      { label: "Issued today", value: String(rows[0].issuedToday) },
+      { label: "Challans Issued Today", value: String(rows[0].issuedToday) },
       {
-        label: "Assessed today",
-        value: `₹${Number(rows[0].assessedToday).toFixed(2)}`,
+        label: "Total fine amount issued today",
+        value: `₹ ${Number(rows[0].assessedToday).toFixed(2)}`,
       },
       { label: "Pending payments", value: String(rows[0].pendingPayments) },
     ],
@@ -250,4 +272,5 @@ module.exports = {
   createChallan,
   listIssuedChallans,
   overview,
+  vehicleHistory,
 };
