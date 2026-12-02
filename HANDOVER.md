@@ -211,7 +211,15 @@ Migration 015 was applied to the local development database on 1 December 2026. 
 
 The report's payment breakdown was corrected after a browser check exposed nonzero counts for empty statuses. The browser then showed Paid 1, Unpaid 0, and Awaiting Confirmation 0 for the local demo area at that moment. This is a snapshot of mutable development data, not a fixed expectation for other environments. The officer breakdown is derived from challan history rather than only current assignment rows.
 
-### Latest backend test run
+### Officer vehicle violation history — 2 December 2026
+
+Added `GET /api/officer/vehicles/:id/history` in `src/modules/officer/officer.routes.js` and `vehicleHistory` in `src/modules/officer/officer.repository.js`. Existing authentication, police-officer role, current account, and operational-assignment checks protect the endpoint. The vehicle ID must be a UUID. Responses distinguish invalid ID (400), missing vehicle (404), assignment rejection (403), and database failure (503); unauthenticated/non-officer access is rejected by middleware.
+
+The repository returns one row per recorded vehicle violation, newest challans first, including violation ID, challan number, violation code/name/description, issued timestamp, location, payment status, and fine snapshot. The query covers that vehicle's history across officers and areas, consistent with the existing officer vehicle lookup; it is deliberately separate from the signed-in officer's issued-challans list. A left join preserves entries whose violation type is unavailable, using fallback labels. No schema change, migration, or seed was required.
+
+The frontend now requests history on demand from Verify documents. Its issued-challan number/date/payment filters operate on already loaded officer records; no change was made to the existing issued-challans endpoint for those filters.
+
+### Earlier backend test run
 
 ```text
 cd tars-backend && npm test
@@ -229,10 +237,18 @@ Current tests are under `tars-backend/tests`:
 - `jurisdiction-and-owner-workflows.test.mjs`
 - `officer.repository.test.mjs`
 - `officer.routes.test.mjs`
+- `officer-history.test.mjs`
+- `officer-history.routes.test.mjs`
 - `administration-violations.test.mjs`
 - `administration-overview.test.mjs`
 - `violation-category-removal.test.mjs`
 - `database-setup.test.mjs`
+
+### Latest officer history test run
+
+On 2 December 2026, after the officer history endpoint and frontend follow-up, `npm test` passed all 14 backend test files: **43 passed, one optional database integration test skipped**. Added repository tests in `tests/officer-history.test.mjs` for full vehicle history, bound IDs, assignment denial, missing vehicle versus empty history, and database failures. Added handler tests in `tests/officer-history.routes.test.mjs` for success, UUID validation, assignment denial, missing vehicles, and service errors. Extended `tests/officer.routes.test.mjs` to verify anonymous and manager requests cannot access history. These tests use mocked database/repository behavior; they do not prove the new SQL against a live database. Modified files were formatted with Prettier and `git diff --check` passed.
+
+A subsequent local browser verification attempt could not sign in. Starting `npm run dev` confirmed the API could not connect to PostgreSQL; the temporary process was stopped. Live history/API and authenticated UI checks remain pending until the database connection is restored. The earlier successful database checks below describe earlier sessions, not current connectivity. No database writes or migrations were performed for this history feature.
 
 ### Local API/database checks
 
@@ -241,6 +257,8 @@ Current tests are under `tars-backend/tests`:
 - A fresh manager sign-in followed by `GET /api/manager/overview` returned HTTP 200.
 
 ## Unfinished work and cautions
+
+- **Immediate local verification:** restore PostgreSQL connectivity, then exercise the new history endpoint and authenticated officer UI against real records, including a vehicle with violations from multiple officers and an empty-history vehicle. Do not assume earlier local demo records or connectivity are still available.
 
 1. **Production OTP:** start routes deliberately return `OTP_UNAVAILABLE`. Integrate a real delivery and verification provider, rate limiting, monitoring, and secure production handling before production sign-in can work. The development token has no server-side attempt limit or one-time consumption.
 2. **Existing database upgrades:** `db/pgadmin-setup.sql` is for a new local development database. Existing environments need their own upgrade process using the historical migrations as appropriate to their current state.
