@@ -257,6 +257,7 @@ INSERT INTO
     challan_number,
     vehicle_id,
     officer_id,
+    area_id,
     location,
     issued_at,
     total_amount,
@@ -266,6 +267,7 @@ SELECT
   sample.number,
   v.id,
   o.id,
+  a.id,
   sample.location,
   NOW() - sample.days_ago * INTERVAL '1 day',
   vt.fine_amount,
@@ -316,22 +318,10 @@ FROM
   JOIN vehicles v ON v.registration_number = sample.registration
   JOIN violation_types vt ON vt.code = sample.code
   CROSS JOIN users o
+  JOIN areas a ON a.name = 'Bengaluru Central'
 WHERE
   o.mobile = '0000000005'
 ON CONFLICT (challan_number) DO NOTHING;
-
-INSERT INTO
-  challan_jurisdictions (challan_id, area_id)
-SELECT
-  c.id,
-  a.id
-FROM
-  challans c
-  CROSS JOIN areas a
-WHERE
-  c.challan_number LIKE 'TARS-DEMO-%'
-  AND a.name = 'Bengaluru Central'
-ON CONFLICT (challan_id) DO NOTHING;
 
 INSERT INTO
   challan_violations (challan_id, violation_type_id, fine_snapshot)

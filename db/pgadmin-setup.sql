@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS challans (
   challan_number TEXT UNIQUE NOT NULL,
   vehicle_id UUID NOT NULL REFERENCES vehicles (id),
   officer_id UUID REFERENCES users (id),
+  area_id UUID NOT NULL REFERENCES areas (id),
   LOCATION TEXT,
   issued_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   total_amount NUMERIC(12, 2) NOT NULL CHECK (total_amount >= 0),
@@ -97,20 +98,7 @@ CREATE TABLE IF NOT EXISTS challans (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS challan_jurisdictions (
-  challan_id UUID PRIMARY KEY REFERENCES challans (id) ON DELETE CASCADE,
-  area_id UUID NOT NULL REFERENCES areas (id)
-);
-
-CREATE INDEX IF NOT EXISTS challan_jurisdictions_area_idx ON challan_jurisdictions (area_id);
-
-CREATE OR REPLACE VIEW challan_records AS
-SELECT
-  challan.*,
-  jurisdiction.area_id
-FROM
-  challans challan
-  JOIN challan_jurisdictions jurisdiction ON jurisdiction.challan_id = challan.id;
+CREATE INDEX IF NOT EXISTS challans_area_idx ON challans (area_id);
 
 CREATE TABLE IF NOT EXISTS challan_violations (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

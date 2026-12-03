@@ -268,7 +268,7 @@ async function listChallans(managerId, filters) {
     AND ($4::text IS NULL OR c.payment_status=$4)
     AND ($5::date IS NULL OR c.issued_at >= $5::date)
     AND ($6::date IS NULL OR c.issued_at < $6::date + INTERVAL '1 day')`;
-  const from = `FROM challan_records c JOIN vehicles v ON v.id=c.vehicle_id
+  const from = `FROM challans c JOIN vehicles v ON v.id=c.vehicle_id
     LEFT JOIN users u ON u.id=c.officer_id`;
 
   const [countResult, itemsResult, officersResult] = await Promise.all([
@@ -293,7 +293,7 @@ async function listChallans(managerId, filters) {
       [...values, pageSize, (filters.page - 1) * pageSize],
     ),
     pool.query(
-      `SELECT DISTINCT u.id,u.display_name AS name FROM challan_records c
+      `SELECT DISTINCT u.id,u.display_name AS name FROM challans c
        JOIN users u ON u.id=c.officer_id WHERE c.area_id=$1 ORDER BY name`,
       [scope.id],
     ),
@@ -319,12 +319,12 @@ async function listAreaActivity(managerId, page = 1) {
     SELECT c.id,'challan' AS type,c.challan_number AS reference,
            'Issued by ' || COALESCE(u.display_name,'Unknown officer') AS description,
            c.issued_at AS "occurredAt"
-      FROM challan_records c LEFT JOIN users u ON u.id=c.officer_id WHERE c.area_id=$1
+      FROM challans c LEFT JOIN users u ON u.id=c.officer_id WHERE c.area_id=$1
     UNION ALL
     SELECT p.id,'payment',c.challan_number,
            'Payment recorded · ₹' || p.amount::text,
            p.created_at
-      FROM payments p JOIN challan_records c ON c.id=p.challan_id WHERE c.area_id=$1
+      FROM payments p JOIN challans c ON c.id=p.challan_id WHERE c.area_id=$1
     UNION ALL
     SELECT h.id,'appeal',ap.appeal_reference,
            CASE h.status WHEN 'submitted' THEN 'Submitted'
@@ -332,7 +332,7 @@ async function listAreaActivity(managerId, page = 1) {
              WHEN 'rejected' THEN 'Rejected' ELSE h.status END
            || COALESCE(' · ' || NULLIF(h.note,''),''),h.created_at
       FROM appeal_status_history h JOIN appeals ap ON ap.id=h.appeal_id
-      JOIN challan_records c ON c.id=ap.challan_id WHERE c.area_id=$1`;
+      JOIN challans c ON c.id=ap.challan_id WHERE c.area_id=$1`;
   const [countResult, itemsResult] = await Promise.all([
     pool.query(`SELECT count(*)::int AS total FROM (${events}) activity`, [
       scope.id,
@@ -365,30 +365,30 @@ async function reports(managerId, paymentStatus) {
     pool.query(
       `SELECT count(*)::int AS challans,
               COALESCE(sum(c.total_amount),0)::float8 AS "finesImposed",
-              COALESCE((SELECT sum(p.amount) FROM payments p JOIN challan_records paid ON paid.id=p.challan_id WHERE paid.area_id=$1 AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=paid.id AND ap.status='approved')),0)::float8 AS "finesCollected",
-              COALESCE((SELECT count(*) FROM challan_violations cv JOIN challan_records violated ON violated.id=cv.challan_id WHERE violated.area_id=$1 AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=violated.id AND ap.status='approved')),0)::int AS "totalViolations",
-              COALESCE((SELECT count(*) FROM challan_records pending WHERE pending.area_id=$1 AND pending.payment_status='unpaid' AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=pending.id AND ap.status='approved')),0)::int AS "pendingPayments"
-         FROM challan_records c
+              COALESCE((SELECT sum(p.amount) FROM payments p JOIN challans paid ON paid.id=p.challan_id WHERE paid.area_id=$1 AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=paid.id AND ap.status='approved')),0)::float8 AS "finesCollected",
+              COALESCE((SELECT count(*) FROM challan_violations cv JOIN challans violated ON violated.id=cv.challan_id WHERE violated.area_id=$1 AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=violated.id AND ap.status='approved')),0)::int AS "totalViolations",
+              COALESCE((SELECT count(*) FROM challans pending WHERE pending.area_id=$1 AND pending.payment_status='unpaid' AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=pending.id AND ap.status='approved')),0)::int AS "pendingPayments"
+         FROM challans c
         WHERE c.area_id=$1 AND ($2::text IS NULL OR c.payment_status=$2)
           AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')`,
       [scope.id, paymentStatus || null],
     ),
     pool.query(
       `SELECT COALESCE(v.name,'Unclassified') AS label,count(*)::int AS value FROM challan_violations cv
-       JOIN challan_records c ON c.id=cv.challan_id LEFT JOIN violation_types v ON v.id=cv.violation_type_id
+       JOIN challans c ON c.id=cv.challan_id LEFT JOIN violation_types v ON v.id=cv.violation_type_id
        WHERE c.area_id=$1 AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
        GROUP BY v.name ORDER BY value DESC`,
       [scope.id],
     ),
     pool.query(
       `SELECT status AS label,count(c.id)::int AS value FROM (VALUES ('paid'),('unpaid')) expected(status)
-       LEFT JOIN challan_records c ON c.payment_status=expected.status AND c.area_id=$1
+       LEFT JOIN challans c ON c.payment_status=expected.status AND c.area_id=$1
          AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
        GROUP BY status ORDER BY status`,
       [scope.id],
     ),
     pool.query(
-      `SELECT u.display_name AS label,count(c.id)::int AS value FROM challan_records c
+      `SELECT u.display_name AS label,count(c.id)::int AS value FROM challans c
        JOIN users u ON u.id=c.officer_id
        WHERE c.area_id=$1
          AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
@@ -397,7 +397,7 @@ async function reports(managerId, paymentStatus) {
     ),
     pool.query(
       `SELECT c.id,c.challan_number AS number,c.issued_at AS "issuedAt",c.total_amount::text AS total,c.payment_status AS "paymentStatus"
-       FROM challan_records c WHERE c.area_id=$1 AND ($2::text IS NULL OR c.payment_status=$2)
+       FROM challans c WHERE c.area_id=$1 AND ($2::text IS NULL OR c.payment_status=$2)
          AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
        ORDER BY c.issued_at DESC`,
       [scope.id, paymentStatus || null],
@@ -427,12 +427,12 @@ async function overview(managerId) {
   const report = await reports(managerId);
   const [appeals, recent] = await Promise.all([
     pool.query(
-      `SELECT count(*)::int AS count FROM appeals ap JOIN challan_records c ON c.id=ap.challan_id WHERE c.area_id=$1 AND ap.status IN ('submitted','under_review')`,
+      `SELECT count(*)::int AS count FROM appeals ap JOIN challans c ON c.id=ap.challan_id WHERE c.area_id=$1 AND ap.status IN ('submitted','under_review')`,
       [scope.id],
     ),
     pool.query(
       `SELECT type,label,at FROM (
-         SELECT 'challan' AS type,c.challan_number || ' Issued' AS label,c.issued_at AS at FROM challan_records c WHERE c.area_id=$1
+         SELECT 'challan' AS type,c.challan_number || ' Issued' AS label,c.issued_at AS at FROM challans c WHERE c.area_id=$1
            AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
          UNION ALL
          SELECT 'appeal',ap.appeal_reference || ' ' || CASE h.status
@@ -442,7 +442,7 @@ async function overview(managerId) {
            WHEN 'rejected' THEN 'Rejected'
            ELSE h.status END,h.created_at FROM appeal_status_history h
            JOIN appeals ap ON ap.id=h.appeal_id
-           JOIN challan_records c ON c.id=ap.challan_id WHERE c.area_id=$1
+           JOIN challans c ON c.id=ap.challan_id WHERE c.area_id=$1
        ) activity ORDER BY at DESC LIMIT 5`,
       [scope.id],
     ),

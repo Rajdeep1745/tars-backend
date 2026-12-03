@@ -47,6 +47,11 @@ describe("fresh database schema and master development seed", () => {
     expect(setup).not.toMatch(
       /CREATE TABLE IF NOT EXISTS\s+(owner_vehicles|payment_events|notification_deliveries)\b/i,
     );
+    expect(setup).toMatch(
+      /CREATE TABLE IF NOT EXISTS challans\s*\([^;]*area_id UUID NOT NULL REFERENCES areas/i,
+    );
+    expect(setup).not.toMatch(/challan_jurisdictions|challan_records/i);
+    expect(seed).not.toMatch(/challan_jurisdictions/i);
     expect(seed).toMatch(/INSERT INTO\s+appeals/i);
     expect(setup).toMatch(/\bCOMMIT;\s*$/);
   });
@@ -184,6 +189,70 @@ describe("fresh database schema and master development seed", () => {
             appeals: 3,
             documents: 6,
           });
+
+          await client.query(setup);
+          const jurisdictions = await client.query(
+            "SELECT id,area_id FROM challans ORDER BY id",
+          );
+          expect(jurisdictions.rows).toHaveLength(4);
+          expect(jurisdictions.rows.every((row) => row.area_id)).toBe(true);
+
+          // Recreate the previous schema to exercise a real upgrade with data.
+          await client.query(`
+            CREATE TABLE challan_jurisdictions (
+              challan_id UUID PRIMARY KEY REFERENCES challans(id) ON DELETE CASCADE,
+              area_id UUID NOT NULL REFERENCES areas(id)
+            );
+            INSERT INTO challan_jurisdictions SELECT id,area_id FROM challans;
+            ALTER TABLE challans DROP COLUMN area_id;
+            CREATE VIEW challan_records AS
+              SELECT c.*,j.area_id FROM challans c
+              JOIN challan_jurisdictions j ON j.challan_id=c.id;
+          `);
+          const upgrade = await readFile("db/move-challan-area.sql", "utf8");
+          const original = jurisdictions.rows[0];
+          await client.query(
+            "DELETE FROM challan_jurisdictions WHERE challan_id=$1",
+            [original.id],
+          );
+          await expect(client.query(upgrade)).rejects.toMatchObject({
+            code: "23502",
+          });
+          await client.query("ROLLBACK");
+          expect(
+            (
+              await client.query(
+                "SELECT to_regclass('challan_jurisdictions') AS name",
+              )
+            ).rows[0].name,
+          ).toBe("challan_jurisdictions");
+          await client.query(
+            "INSERT INTO challan_jurisdictions VALUES ($1,$2)",
+            [original.id, original.area_id],
+          );
+          await client.query(upgrade);
+          expect(
+            (await client.query("SELECT id,area_id FROM challans ORDER BY id"))
+              .rows,
+          ).toEqual(jurisdictions.rows);
+          expect(
+            (
+              await client.query(
+                "SELECT to_regclass('challan_jurisdictions') AS old_table, to_regclass('challan_records') AS old_view",
+              )
+            ).rows[0],
+          ).toEqual({ old_table: null, old_view: null });
+          await expect(
+            client.query("UPDATE challans SET area_id=NULL WHERE id=$1", [
+              original.id,
+            ]),
+          ).rejects.toMatchObject({ code: "23502" });
+          await expect(
+            client.query(
+              "UPDATE challans SET area_id=gen_random_uuid() WHERE id=$1",
+              [original.id],
+            ),
+          ).rejects.toMatchObject({ code: "23503" });
 
           const legacyTables = await client.query(`
             SELECT table_name FROM information_schema.tables
@@ -342,6 +411,47 @@ describe("fresh database schema and master development seed", () => {
             const west = await client.query(
               "SELECT id FROM areas WHERE name='Bengaluru West'",
             );
+            const violation = await client.query(
+              "SELECT id FROM violation_types WHERE is_active AND fine_effective_from <= CURRENT_DATE LIMIT 1",
+            );
+            const issued = await officerRepository.createChallan(
+              fieldOfficer.id,
+              {
+                vehicleId: vehicle.id,
+                violationIds: [violation.rows[0].id],
+                location: "Jurisdiction regression test",
+              },
+            );
+            expect(issued.id).toBeTruthy();
+            const issuedArea = await client.query(
+              "SELECT area_id FROM challans WHERE id=$1",
+              [issued.id],
+            );
+            const originalArea = jurisdictions.rows[0].area_id;
+            expect(issuedArea.rows[0].area_id).toBe(originalArea);
+            await client.query(
+              "UPDATE officer_area_assignments SET area_id=$1 WHERE officer_id=$2",
+              [west.rows[0].id, fieldOfficer.id],
+            );
+            expect(
+              (
+                await client.query("SELECT area_id FROM challans WHERE id=$1", [
+                  issued.id,
+                ])
+              ).rows,
+            ).toEqual(issuedArea.rows);
+            const report = await managerRepository.reports(manager.id);
+            expect(
+              report.records.some((record) => record.id === issued.id),
+            ).toBe(true);
+            expect(
+              (await ownerRepository.listManagerAppeals(manager.id)).length,
+            ).toBe(3);
+            await client.query(
+              "UPDATE officer_area_assignments SET area_id=$1 WHERE officer_id=$2",
+              [originalArea, fieldOfficer.id],
+            );
+
             const created = await administration.createManager(
               {
                 name: "Deletion Test Manager",

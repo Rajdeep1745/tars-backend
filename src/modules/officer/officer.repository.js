@@ -174,16 +174,12 @@ async function createChallan(officerId, input) {
       0,
     );
     const inserted = await client.query(
-      `INSERT INTO challans (challan_number,vehicle_id,officer_id,location,total_amount,payment_status)
-       VALUES ('CHL-' || to_char(CURRENT_DATE,'YYYY') || '-' || upper(substr(replace(gen_random_uuid()::text,'-',''),1,10)), $1,$2,$3,$4,'unpaid')
+      `INSERT INTO challans (challan_number,vehicle_id,officer_id,area_id,location,total_amount,payment_status)
+       VALUES ('CHL-' || to_char(CURRENT_DATE,'YYYY') || '-' || upper(substr(replace(gen_random_uuid()::text,'-',''),1,10)), $1,$2,$3,$4,$5,'unpaid')
        RETURNING id,challan_number AS number,issued_at AS "issuedAt",location,total_amount::text AS total,payment_status AS "paymentStatus"`,
-      [input.vehicleId, officerId, input.location, total],
+      [input.vehicleId, officerId, scope.areaId, input.location, total],
     );
     const challan = inserted.rows[0];
-    await client.query(
-      "INSERT INTO challan_jurisdictions (challan_id,area_id) VALUES ($1,$2)",
-      [challan.id, scope.areaId],
-    );
     for (const rule of rules.rows)
       await client.query(
         "INSERT INTO challan_violations (challan_id,violation_type_id,fine_snapshot) VALUES ($1,$2,$3)",

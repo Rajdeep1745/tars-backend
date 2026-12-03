@@ -87,7 +87,7 @@ async function ownerDashboard(ownerId) {
                 'amount',cv.fine_snapshot::text) ORDER BY cv.created_at)
                 FROM challan_violations cv LEFT JOIN violation_types vt ON vt.id=cv.violation_type_id
                 WHERE cv.challan_id=c.id),'[]'::json) AS violations
-         FROM challan_records c JOIN vehicles ov ON ov.id=c.vehicle_id
+         FROM challans c JOIN vehicles ov ON ov.id=c.vehicle_id
          LEFT JOIN areas a ON a.id=c.area_id
         WHERE ov.owner_id=$1
           AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
@@ -209,7 +209,7 @@ async function listManagerAppeals(managerId) {
             COALESCE((SELECT json_agg(json_build_object('id',e.id,'name',e.file_name,'type',e.mime_type,'size',e.byte_size) ORDER BY e.created_at)
               FROM appeal_evidence ae JOIN evidence_files e ON e.id=ae.evidence_file_id
              WHERE ae.appeal_id=ap.id),'[]'::json) AS evidence
-       FROM appeals ap JOIN challan_records c ON c.id=ap.challan_id JOIN area_manager_assignments ama ON ama.area_id=c.area_id AND ama.active_from <= CURRENT_DATE
+       FROM appeals ap JOIN challans c ON c.id=ap.challan_id JOIN area_manager_assignments ama ON ama.area_id=c.area_id AND ama.active_from <= CURRENT_DATE
       WHERE ama.manager_id=$1 ORDER BY ap.submitted_at DESC`,
     [managerId],
   );
@@ -220,7 +220,7 @@ async function getManagerAppealEvidence(managerId, appealId, evidenceId) {
   const { rows } = await requireDatabase().query(
     `SELECT e.id,e.file_name AS name,e.mime_type AS type,e.content,e.byte_size AS size
        FROM evidence_files e JOIN appeal_evidence ae ON ae.evidence_file_id=e.id
-       JOIN appeals ap ON ap.id=ae.appeal_id JOIN challan_records c ON c.id=ap.challan_id
+       JOIN appeals ap ON ap.id=ae.appeal_id JOIN challans c ON c.id=ap.challan_id
        JOIN area_manager_assignments ama ON ama.area_id=c.area_id AND ama.active_from <= CURRENT_DATE
       WHERE ama.manager_id=$1 AND ap.id=$2 AND e.id=$3`,
     [managerId, appealId, evidenceId],
@@ -253,7 +253,7 @@ async function getChallan(ownerId, challanId) {
               WHERE cv.challan_id=c.id),'[]'::json) AS violations,
             COALESCE((SELECT json_agg(json_build_object('id',e.id,'name',e.file_name,'type',e.mime_type,'capturedAt',e.created_at))
               FROM evidence_files e WHERE e.challan_id=c.id),'[]'::json) AS evidence
-       FROM challan_records c JOIN vehicles ov ON ov.id=c.vehicle_id
+       FROM challans c JOIN vehicles ov ON ov.id=c.vehicle_id
        LEFT JOIN areas a ON a.id=c.area_id LEFT JOIN users officer ON officer.id=c.officer_id
       WHERE ov.owner_id=$1 AND c.id=$2
         AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')`,
@@ -271,7 +271,7 @@ async function listVehicleHistory(ownerId, vehicleId) {
   const { rows } = await requireDatabase().query(
     `SELECT c.id,c.vehicle_id AS "vehicleId",c.challan_number AS number,c.issued_at AS "issuedAt",
             COALESCE(c.location,a.name) AS location,c.total_amount::text AS total,c.payment_status AS "paymentStatus"
-       FROM challan_records c LEFT JOIN areas a ON a.id=c.area_id WHERE c.vehicle_id=$1
+       FROM challans c LEFT JOIN areas a ON a.id=c.area_id WHERE c.vehicle_id=$1
         AND NOT EXISTS (SELECT 1 FROM appeals ap WHERE ap.challan_id=c.id AND ap.status='approved')
        ORDER BY c.issued_at DESC`,
     [vehicleId],
@@ -367,7 +367,7 @@ async function markAllNotificationsRead(ownerId) {
 async function updateManagerAppeal(managerId, appealId, { status, note }) {
   return transaction(async (client) => {
     const scoped = await client.query(
-      `SELECT ap.id, ap.owner_id AS "ownerId", ap.appeal_reference AS reference, ap.status FROM appeals ap JOIN challan_records c ON c.id=ap.challan_id JOIN area_manager_assignments ama ON ama.area_id=c.area_id AND ama.active_from <= CURRENT_DATE WHERE ap.id=$1 AND ama.manager_id=$2 FOR UPDATE OF ap`,
+      `SELECT ap.id, ap.owner_id AS "ownerId", ap.appeal_reference AS reference, ap.status FROM appeals ap JOIN challans c ON c.id=ap.challan_id JOIN area_manager_assignments ama ON ama.area_id=c.area_id AND ama.active_from <= CURRENT_DATE WHERE ap.id=$1 AND ama.manager_id=$2 FOR UPDATE OF ap`,
       [appealId, managerId],
     );
     if (!scoped.rowCount) return null;
