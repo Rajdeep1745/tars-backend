@@ -177,7 +177,9 @@ The current owner handlers call the PostgreSQL repository. The simulated payment
 
 ## Database
 
-For a **new local development database**, create `tars` and run the single `tars-backend/db/pgadmin-setup.sql` file. It creates the current schema and all demo records in one transaction. No migration or separate seed execution is required. The file includes the three default staff identities, the default owner identity, the default officer's active Bengaluru Central assignment to the default manager, and operational examples for vehicles, documents, violation types, challans, payments, appeals, notifications, and audit history. Run it only on a fresh development database; it is not an upgrade script for an existing environment.
+For a **new local development database**, create `tars` and run `tars-backend/db/pgadmin-setup.sql`. It creates the current schema and only the administrator (`0000000000`). Run `tars-backend/db/master-seed.sql` separately for three area managers, five officers (only Arjun assigned to Vikram's area), two owners with one vehicle each, and linked documents, violations, challans, payments, appeals, notifications, and audit examples. The seed is repeatable. The historical migration and seed files were removed at the user's request. Neither SQL file upgrades an existing database.
+
+The paragraphs below preserve historical context from earlier development. Paths under `db/migrations` and `db/seeds` in that history no longer exist.
 
 The historical migrations remain for existing deployments. Migration 011 upgrades the legacy identity schema to mobile OTP and a text role. Migration 013 adds area addresses and removes the manager assignment end date. Migration 014 drops the legacy `otp_challenges` and `login_attempts` tables; it removes their existing rows. Migration 015 adds the officer-specific `users.officer_enabled BOOLEAN NOT NULL DEFAULT TRUE` flag. Fresh setup includes this flag and creates neither OTP table. Seeds are development references and are not needed for the base consolidated setup; do not load them into production.
 

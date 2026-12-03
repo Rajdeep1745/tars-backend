@@ -7,10 +7,12 @@ import { describe, expect, it } from "vitest";
 
 const { Client } = pg;
 const setupPath = "db/pgadmin-setup.sql";
+const seedPath = "db/master-seed.sql";
 
-describe("single-file development database setup", () => {
-  it("includes the frontend's default staff and owner identities with officer scope", async () => {
+describe("fresh database schema and master development seed", () => {
+  it("keeps setup admin-only and seeds usable identities and records", async () => {
     const setup = await readFile(setupPath, "utf8");
+    const seed = await readFile(seedPath, "utf8");
 
     expect(setup).toMatch(
       /CREATE TABLE IF NOT EXISTS\s+owner_document_uploads/i,
@@ -26,28 +28,31 @@ describe("single-file development database setup", () => {
       /CREATE TABLE IF NOT EXISTS area_manager_assignments\s*\([^;]*active_to/i,
     );
     expect(setup).toMatch(/'0000000000',\s*'system_admin'/);
-    expect(setup).toMatch(/'0000000004',\s*'area_manager'/);
-    expect(setup).toMatch(/'0000000005',\s*'police_officer'/);
+    expect(setup).not.toMatch(/INSERT INTO\s+areas/i);
+    expect(setup).not.toMatch(/INSERT INTO\s+area_manager_assignments/i);
+    expect(seed).toMatch(/'0000000004',\s*'area_manager'/);
+    expect(seed).toMatch(/'0000000005',\s*'police_officer'/);
     expect(setup).not.toMatch(
       /CREATE TABLE IF NOT EXISTS\s+(roles|user_roles|owners)\b/i,
     );
     expect(setup).not.toMatch(
       /CREATE TABLE IF NOT EXISTS\s+(otp_challenges|login_attempts)\b/i,
     );
-    expect(setup).toMatch(/'9876543210'/);
-    expect(setup).toMatch(/'KA01 20210001234'/);
-    expect(setup).toMatch(/INSERT INTO\s+officer_area_assignments/i);
-    expect(setup).toMatch(/INSERT INTO\s+owner_document_uploads/i);
-    expect(setup).toMatch(/INSERT INTO\s+payments/i);
+    expect(setup).not.toMatch(/'9876543210'/);
+    expect(seed).toMatch(/'9876543210'/);
+    expect(seed).toMatch(/'KA01 20210001234'/);
+    expect(seed).toMatch(/INSERT INTO\s+officer_area_assignments/i);
+    expect(seed).toMatch(/INSERT INTO\s+owner_document_uploads/i);
+    expect(seed).toMatch(/INSERT INTO\s+payments/i);
     expect(setup).not.toMatch(
       /CREATE TABLE IF NOT EXISTS\s+(owner_vehicles|payment_events|notification_deliveries)\b/i,
     );
-    expect(setup).toMatch(/INSERT INTO\s+appeals/i);
+    expect(seed).toMatch(/INSERT INTO\s+appeals/i);
     expect(setup).toMatch(/\bCOMMIT;\s*$/);
   });
 
   it.skipIf(process.env.TARS_TEST_SETUP !== "1")(
-    "creates a usable, repeatable database without migrations or separate seeds",
+    "creates an admin-only schema and a repeatable master seed",
     async () => {
       const env = dotenv.parse(await readFile(".env"));
       const connectionString = env.DATABASE_URL;
@@ -86,13 +91,34 @@ describe("single-file development database setup", () => {
               (SELECT count(*)::int FROM appeals) AS appeals,
               (SELECT count(*)::int FROM owner_document_uploads) AS documents
           `);
-          expect(firstCounts.rows[0]).toMatchObject({
-            violations: 7,
-            challans: 9,
-            payments: 2,
-            appeals: 4,
-            documents: 4,
+          expect(firstCounts.rows[0]).toEqual({
+            violations: 0,
+            challans: 0,
+            payments: 0,
+            appeals: 0,
+            documents: 0,
           });
+          expect((await client.query("SELECT role FROM users")).rows).toEqual([
+            { role: "system_admin" },
+          ]);
+          const seed = await readFile(seedPath, "utf8");
+          await client.query(seed);
+          const roleCounts = await client.query(
+            "SELECT role,count(*)::int AS count FROM users GROUP BY role ORDER BY role",
+          );
+          expect(roleCounts.rows).toEqual([
+            { role: "area_manager", count: 3 },
+            { role: "police_officer", count: 5 },
+            { role: "system_admin", count: 1 },
+            { role: "vehicle_owner", count: 2 },
+          ]);
+          expect(
+            (
+              await client.query(
+                "SELECT count(*)::int AS count FROM officer_area_assignments",
+              )
+            ).rows[0].count,
+          ).toBe(1);
 
           const reviewTargets = await client.query(`
             SELECT
@@ -142,7 +168,7 @@ describe("single-file development database setup", () => {
           `);
           expect(owner.rows[0]?.licence).toBe("KA01 20210001234");
 
-          await client.query(setup);
+          await client.query(seed);
           const secondCounts = await client.query(`
             SELECT
               (SELECT count(*)::int FROM violation_types) AS violations,
@@ -151,16 +177,13 @@ describe("single-file development database setup", () => {
               (SELECT count(*)::int FROM appeals) AS appeals,
               (SELECT count(*)::int FROM owner_document_uploads) AS documents
           `);
-          expect(secondCounts.rows[0]).toEqual(firstCounts.rows[0]);
-
-          for (const seedPath of [
-            "db/seeds/004_comprehensive_demo.sql",
-            "db/seeds/005_manager_scenarios.sql",
-            "db/seeds/006_appeal_scenarios.sql",
-          ]) {
-            const seed = await readFile(seedPath, "utf8");
-            await client.query(seed);
-          }
+          expect(secondCounts.rows[0]).toEqual({
+            violations: 5,
+            challans: 4,
+            payments: 1,
+            appeals: 3,
+            documents: 6,
+          });
 
           const legacyTables = await client.query(`
             SELECT table_name FROM information_schema.tables
@@ -245,18 +268,14 @@ describe("single-file development database setup", () => {
             expect(
               await officerRepository.overview(fieldOfficer.id),
             ).toBeTruthy();
-            const northOfficer = await staff.findByMobile("0000000014");
-            await client.query(
-              `DELETE FROM area_manager_assignments
-               WHERE area_id=(SELECT id FROM areas WHERE name='Demo North Ward')`,
-            );
-            expect(await staff.findByMobile("0000000014")).toMatchObject({
-              id: northOfficer.id,
-              area: "Demo North Ward",
-            });
+            expect(await staff.findByMobile("0000000008")).toBeNull();
             expect(
-              await officerRepository.overview(northOfficer.id),
-            ).toBeTruthy();
+              (
+                await client.query(
+                  "SELECT count(*)::int AS count FROM users u LEFT JOIN officer_area_assignments a ON a.officer_id=u.id WHERE u.role='police_officer' AND a.id IS NULL",
+                )
+              ).rows[0].count,
+            ).toBe(4);
 
             const vehicle = dashboard.vehicles.find(
               (item) => item.registration === "KA01AB1234",
@@ -296,7 +315,7 @@ describe("single-file development database setup", () => {
 
             const unpaid = await client.query(
               `SELECT c.id,v.owner_id FROM challans c JOIN vehicles v ON v.id=c.vehicle_id
-               WHERE c.challan_number='TARS-2026-009001'`,
+               WHERE c.challan_number='TARS-DEMO-001'`,
             );
             const paid = await ownerRepository.completeSimulatedPayment(
               unpaid.rows[0].owner_id,
@@ -317,6 +336,9 @@ describe("single-file development database setup", () => {
               ),
             ).toEqual({ error: "OWNER_EXISTS" });
 
+            await client.query(
+              "INSERT INTO areas (name,address) VALUES ('Bengaluru West','West Bengaluru')",
+            );
             const west = await client.query(
               "SELECT id FROM areas WHERE name='Bengaluru West'",
             );

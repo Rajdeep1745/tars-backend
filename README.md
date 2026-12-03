@@ -16,7 +16,7 @@ You need Node.js 20 or newer, npm, and PostgreSQL with permission to enable `pgc
 
    If `createdb` is not on your path, create `tars` through pgAdmin instead. Use your PostgreSQL role in place of `postgres` if needed.
 
-2. For a fresh database, connect pgAdmin Query Tool to `tars` and run [`db/pgadmin-setup.sql`](db/pgadmin-setup.sql). This one file creates the current schema and all development demo records. No migrations or separate seed files are needed.
+2. For a fresh database, connect pgAdmin Query Tool to `tars` and run [`db/pgadmin-setup.sql`](db/pgadmin-setup.sql). This file creates the current schema and administrator only. Run `db/master-seed.sql` separately for sample data.
 3. Copy `.env.example` to `.env`. Set `DATABASE_URL` to the local database connection string and replace the example `SESSION_SECRET` and `PAYMENT_SIMULATOR_SECRET` values. `WEB_ORIGIN` must match the frontend URL; it defaults to `http://localhost:3000`.
 4. Install and start the API:
 
@@ -31,51 +31,18 @@ The API checks PostgreSQL connectivity before listening. If startup fails, check
 
 ## Database setup
 
-Run `db/pgadmin-setup.sql` once in a newly created local `tars` database. It creates the current schema, staff and owner accounts, jurisdiction and officer assignments, violation types, vehicles, documents, challans, payments, appeals, notifications, and audit examples in one transaction. The sample police officer is assigned to the sample manager's Bengaluru Central area. The script can be rerun without duplicating these records, but it is intended for a fresh development database, not as an upgrade for an existing environment.
-
-`psql` is an alternative to pgAdmin:
+For a fresh local database, run `db/pgadmin-setup.sql` in pgAdmin Query Tool. It creates the current schema and only the system administrator (`0000000000`, Ananya Rao). To populate development examples, run `db/master-seed.sql` afterward. The seed creates three area managers, five officers, two owners with one vehicle each, plus documents, violations, challans, payments, appeals, notifications, and audit activity. Arjun is the only assigned officer; four officers remain unassigned. The seed is safe to rerun without duplicating its records.
 
 ```bash
 psql -U postgres -d tars -v ON_ERROR_STOP=1 -f db/pgadmin-setup.sql
+psql -U postgres -d tars -v ON_ERROR_STOP=1 -f db/master-seed.sql
 ```
 
-The files in `db/migrations` and `db/seeds` are retained for historical upgrades and reference. They are not part of fresh database setup. Do not run the demo setup against production.
-
-To add manager workflow cases to an existing development database, run `db/seeds/005_manager_scenarios.sql` after the current schema is installed. It adds an active manager with an officer, a scheduled manager, an unassigned manager, an unassigned officer, an available area, two challans (paid and unpaid), and a pending appeal. Challan and appeal rows use the sample vehicles from the development setup. The seed is safe to rerun and leaves existing accounts and assignments unchanged.
-
-For additional appeal cases, run `db/seeds/006_appeal_scenarios.sql` after seed 005. It adds four Demo North Ward challans and appeals in Submitted, Under Review, Approved, and Rejected stages, with status history and one viewable sample evidence image. The seed uses the development owner vehicles and is safe to rerun. It does not replace appeals already edited by a manager. Keep these sample records out of production.
-
-For an existing database, `db/migrations/009_unique_area_manager_areas.sql` adds the unique index that prevents two open manager assignments for one area. First resolve any existing duplicate open assignments; otherwise the index cannot be created. The admin manager screen shows the names holding each area and lets a system administrator remove stale assignments. The API also rejects new duplicate assignments before this migration is applied.
-
-`db/migrations/010_remove_user_active_status.sql` removes the user account status column. `db/migrations/011_unified_mobile_users.sql` adds a unique mobile and fixed text role to each user, remaps owner references to users, removes legacy identity tables and credentials, and deletes closed assignment rows. Both were applied to the local development database. Fresh databases use the consolidated setup script. Existing sessions must sign in again after migration.
-
-`db/migrations/012_bootstrap_admin_mobile.sql` reserves `0000000000` for the existing development administrator. `db/migrations/013_area_schedule_and_address.sql` adds `areas.address`, removes `area_manager_assignments.active_to`, and makes manager and area assignments unique across all rows. Apply these migrations in order to an existing database after checking for duplicate manager or area assignments. Existing areas receive an empty address and should be edited by an administrator to add their real address. Manager assignment status is calculated from `active_from`: future dates are scheduled; today and earlier dates are active. Reassignment replaces the previous row.
-
-`db/migrations/014_remove_development_auth_records.sql` drops `otp_challenges` and `login_attempts` from an existing database. Development sign-in now returns a random six-digit code on screen and verifies it using a five-minute encrypted challenge token; neither codes nor attempts are stored in PostgreSQL. A token cannot be revoked or marked used without server-side storage, so this flow is development-only. Production sign-in returns `OTP_UNAVAILABLE` until a delivery and verification service is integrated. Applying migration 014 removes any existing rows in those two tables.
-
-`db/migrations/015_officer_account_status.sql` adds the officer-only access flag to existing databases. An area manager can edit an assigned officer's name and mobile, activate or deactivate that account, and remove the officer's area assignment. Deactivated or unassigned officers cannot sign in or use existing sessions. Removing an assignment retains the officer account and past challans; the officer becomes available for reassignment.
-
-Apply `db/migrations/016_officer_assignment_start_dates.sql` after migration 015 on existing databases before running the updated API. It removes `officer_area_assignments.area_id` and `active_to`; the area now follows the assigned manager. Before dropping those columns, it archives mismatched, orphaned, or ended assignment rows in `officer_assignment_orphans_016` and removes them from active assignments. It leaves officer accounts and historical challans untouched. New assignments require `activeFrom`; future assignments show Scheduled and do not grant officer access until that date. `PATCH /api/manager/assignments/:officerId` changes the start date for an officer assigned to the current manager.
-
-`PATCH /api/manager/officers/:id` accepts optional `activeFrom` alongside name and mobile, so the combined manager edit dialog saves all three fields in one transaction. Future officer assignments set the account enabled; the roster shows Scheduled until the start date, then Active or Inactive according to the account flag.
-
-Apply `db/migrations/017_enable_scheduled_officers.sql` after migration 016 on existing databases. It enables any already scheduled officer accounts so they become Active on their start date. The manager account-status endpoint only changes accounts whose assignment date has arrived.
-
-The manager's `GET /api/manager/challans` endpoint lists all challans in their assigned area, including challans with approved appeals. It accepts `q`, `officerId`, `paymentStatus`, `from`, `to`, and `page` filters and returns 25 records per page with the total and officer choices. `GET /api/manager/activity?page=` lists dated challan issuance, payment, and appeal-status events for that area, also 25 per page. Both require an active area-manager assignment.
+Both scripts target fresh local development databases. They do not upgrade an existing database. The historical migration and individual seed files have been removed. Preserve an existing database and plan its upgrade separately before adopting this schema.
 
 ## Demo sign-in
 
-The local setup creates these staff accounts. Each signs in with mobile and a one-time code shown only in development:
-
-| Role                 | Mobile       |
-| -------------------- | ------------ |
-| System administrator | `0000000000` |
-| Area manager         | `0000000004` |
-| Police officer       | `0000000005` |
-
-The setup also creates a vehicle owner with mobile `9876543210` and driving licence `KA01 20210001234`. Owners must provide both mobile and licence before OTP. Development codes appear on the sign-in screen; SMS delivery is not integrated. Development staff numbers are placeholders and must be replaced before real delivery.
-
-For the first administrator sign-in, open `/staff/sign-in`, enter `0000000000`, then enter the one-time code shown on that page in development. Migration 012 changes an existing development administrator from `0000000009` to this bootstrap number. Production sign-in requires an SMS delivery provider and a reachable administrator number; the on-screen development code is disabled there.
+Staff sign in with their mobile number and the development OTP displayed by the app. The administrator uses `0000000000`; the assigned manager uses `0000000004`; the assigned officer uses `0000000005`. One owner uses mobile `9876543210` and driving licence `KA01 20210001234`. SMS delivery is not integrated; production sign-in requires a delivery provider and real mobile numbers.
 
 ## API and tests
 

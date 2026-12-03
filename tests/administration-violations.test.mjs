@@ -53,18 +53,10 @@ describe("combined violation type and fine contract", () => {
     expect(source).not.toMatch(/router\.(get|post|patch)\("\/fine-rules/);
   });
 
-  it("defines fine fields directly on violation types and migrates old data", async () => {
-    const [setup, migration] = await Promise.all([
-      readFile("db/pgadmin-setup.sql", "utf8"),
-      readFile(
-        "db/migrations/008_merge_fines_into_violation_types.sql",
-        "utf8",
-      ),
-    ]);
-
+  it("defines fine fields directly on violation types", async () => {
+    const setup = await readFile("db/pgadmin-setup.sql", "utf8");
     expect(setup).toMatch(/fine_amount NUMERIC\(12, 2\) NOT NULL/);
     expect(setup).toMatch(/fine_effective_from DATE NOT NULL/);
     expect(setup).not.toMatch(/CREATE TABLE IF NOT EXISTS\s+fine_rules/i);
-    expect(migration).toMatch(/DROP TABLE fine_rules/);
   });
 });
