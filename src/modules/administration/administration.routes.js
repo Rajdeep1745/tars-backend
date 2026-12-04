@@ -59,6 +59,21 @@ function unavailable(response) {
 }
 
 function databaseError(response, error) {
+  if (error.code === "INVALID_FINE_DATE")
+    return failure(response, 400, error.code, error.message);
+
+  if (
+    error.code === "23505" &&
+    error.constraint ===
+      "scheduled_fine_changes_violation_type_id_effective_from_key"
+  )
+    return failure(
+      response,
+      409,
+      "FINE_DATE_CONFLICT",
+      "A fine rate already exists for that effective date. Choose another date.",
+      { effectiveFrom: ["Choose a date without an existing fine rate."] },
+    );
   if (error.code === "23505")
     return failure(
       response,
@@ -118,6 +133,38 @@ router.patch("/violation-types/:id", async (request, response) => {
     return databaseError(response, error);
   }
 });
+router.delete(
+  "/violation-types/:id/scheduled-changes/:changeId",
+  async (request, response) => {
+    const params = z
+      .object({ id: z.string().uuid(), changeId: z.string().uuid() })
+      .safeParse(request.params);
+    if (!params.success)
+      return failure(
+        response,
+        400,
+        "VALIDATION_ERROR",
+        "Choose a valid scheduled fine change.",
+      );
+    try {
+      const cancelled = await repository.cancelScheduledFineChange(
+        params.data.id,
+        params.data.changeId,
+        request.session.userId,
+      );
+      return cancelled
+        ? success(response, cancelled)
+        : failure(
+            response,
+            404,
+            "SCHEDULED_CHANGE_NOT_FOUND",
+            "This change has already taken effect or is no longer scheduled. Refresh the violation list.",
+          );
+    } catch {
+      return unavailable(response);
+    }
+  },
+);
 router.get("/areas", async (_request, response) => {
   try {
     return success(response, await repository.listAreas());

@@ -108,6 +108,41 @@ CREATE TABLE IF NOT EXISTS challan_violations (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS scheduled_fine_changes (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  violation_type_id UUID NOT NULL REFERENCES violation_types (id),
+  amount NUMERIC(12, 2) NOT NULL CHECK (amount > 0),
+  effective_from DATE NOT NULL,
+  created_by UUID REFERENCES users (id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (violation_type_id, effective_from)
+);
+
+CREATE INDEX IF NOT EXISTS scheduled_fine_changes_due_idx ON scheduled_fine_changes (effective_from);
+
+CREATE OR REPLACE FUNCTION apply_due_fine_changes (
+  as_of DATE DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date
+) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE change RECORD; previous RECORD;
+BEGIN
+  -- All pricing writes use this transaction lock, including concurrent API instances.
+  PERFORM pg_advisory_xact_lock(847291, 1);
+  FOR change IN SELECT * FROM scheduled_fine_changes WHERE effective_from <= as_of
+    ORDER BY effective_from,violation_type_id FOR UPDATE
+  LOOP
+    SELECT fine_amount,fine_effective_from INTO previous FROM violation_types
+      WHERE id=change.violation_type_id FOR UPDATE;
+    UPDATE violation_types SET fine_amount=change.amount,
+      fine_effective_from=change.effective_from,updated_at=NOW()
+      WHERE id=change.violation_type_id;
+    INSERT INTO audit_logs(actor_id,action,resource_type,resource_id,context)
+      VALUES(change.created_by,'SCHEDULED_FINE_APPLIED','violation_type',change.violation_type_id,
+        jsonb_build_object('previousAmount',previous.fine_amount,'previousEffectiveFrom',previous.fine_effective_from,
+        'amount',change.amount,'effectiveFrom',change.effective_from,'scheduledChangeId',change.id));
+    DELETE FROM scheduled_fine_changes WHERE id=change.id;
+  END LOOP;
+END $$;
+
 CREATE TABLE IF NOT EXISTS evidence_files (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   challan_id UUID REFERENCES challans (id),

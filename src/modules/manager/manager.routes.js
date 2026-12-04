@@ -388,10 +388,20 @@ router.get(
 router.patch("/appeals/:id/status", async (request, response) => {
   if (!(await requireScope(request, response))) return;
   const body = parse(
-    z.object({
-      status: z.enum(["under_review", "approved", "rejected"]),
-      note: z.string().min(5).max(1000),
-    }),
+    z
+      .object({
+        status: z.enum(["under_review", "approved", "rejected"]),
+        note: z.string().trim().max(1000).optional().default(""),
+      })
+      .superRefine((value, context) => {
+        if (value.status === "rejected" && value.note.length < 5) {
+          context.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["note"],
+            message: "Explain the rejection in at least 5 characters.",
+          });
+        }
+      }),
     request,
     response,
   );

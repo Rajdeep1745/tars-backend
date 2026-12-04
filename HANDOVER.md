@@ -1,8 +1,24 @@
 # TARS Backend Handover
 
-Updated on 3 December 2026. Frontend routes and UI details are in `../tars-frontend/HANDOVER.md`. Keep credentials, tokens, and other secrets out of source control. Preserve user changes in both working trees.
+Updated on 4 December 2026. Frontend routes and UI details are in `../tars-frontend/HANDOVER.md`. Keep credentials, tokens, and other secrets out of source control. Preserve user changes in both working trees.
 
-This handover includes chronological history. The 3 December section describes the current schema and payment flow where earlier sections differ.
+This handover includes chronological history. The 4 December sections describe the current fine scheduling and appeal-note behavior; the 3 December section remains the current ownership and payment model. The latest verification and manual-edit review below supersede older connectivity and migration-status cautions.
+
+## Latest verified state - 4 December 2026
+
+- Current fines and dates live in `violation_types`; future changes live in `scheduled_fine_changes` and are applied/deleted transactionally with an audit event. Existing challan snapshots stay fixed.
+- Pending fine cancellation is available to system administrators. Manager appeal notes are optional except for rejection, which requires five trimmed characters.
+- A read-only check of the configured local database confirmed `scheduled_fine_changes` and `apply_due_fine_changes(date)` exist, `violation_fine_rates` and `challan_violations.fine_rate_id` are absent, and `appeal_status_history.note` is nullable. This confirms the final schema is installed locally; it does not establish how or when migrations were applied, or the schema of another environment. No database data was changed for this handover review.
+- Migrations are numbered `001` and `002` in the restarted series and remain untracked in the backend working tree, together with the two new test files. Include them when committing the implementation. Do not rerun 001 on a database already using the final schema.
+- The current manual frontend edits shorten cancellation buttons and remove appeal helper text. Server-side note validation and cancellation behavior are unchanged. The dangling frontend accessibility reference identified during this review was removed in the subsequent follow-up; see the frontend handover.
+
+## Current validation and follow-up
+
+The latest backend suite run passed 58 tests with two optional database tests skipped. The dedicated PostgreSQL integration test previously passed against a disposable database, including pending-change cancellation and null-note approval history with owner notification. These results belong to the completed implementation checks and were not rerun for this documentation refresh.
+
+The subsequent accessibility fix only changed the manager frontend: the dangling note description reference and unused prop are removed. The authenticated local manager Appeals page was inspected after that fix, without submitting any appeal decisions. TypeScript, changed-file Prettier and Git whitespace checks passed. The frontend-wide format check retains 22 unrelated warnings. No new migration or backend logic change was required. No unresolved accessibility finding remains from the manual helper-text edit.
+
+Deployment follow-up: migrations 001/002 and the two new test files remain untracked and must be included when committing. The local database has the final schema, but other environments must be checked separately. Preserve all existing working-tree changes; no commit or push has been made by the agent during this work.
 
 ## Runtime
 
@@ -111,7 +127,7 @@ Router: `src/modules/manager/manager.routes.js`; repository: `manager.repository
 | GET       | `/manager/reports`                                | Assigned-area data; optional `paymentStatus` filter |
 | GET       | `/manager/appeals`                                | Appeals in assigned area                            |
 | GET       | `/manager/appeals/:appealId/evidence/:evidenceId` | Jurisdiction-scoped inline evidence view            |
-| PATCH     | `/manager/appeals/:id/status`                     | Status + required decision note                     |
+| PATCH     | `/manager/appeals/:id/status`                     | Status + note required only for rejection           |
 
 `manager.routes.js#requireScope` calls `manager.repository.js#findScope` before every manager operation. Managers can only list, update, report on, and retrieve evidence for their assigned area. `assignOfficer` refuses to move an officer with an active assignment in another area. An officer remains assigned to their area when that area's manager changes or is removed. A manager cannot access administrator or owner routes through the server-side role middleware.
 
@@ -268,7 +284,7 @@ A subsequent local browser verification attempt could not sign in. Starting `npm
 
 ## Unfinished work and cautions
 
-- **Immediate local verification:** restore PostgreSQL connectivity, then exercise the new history endpoint and authenticated officer UI against real records, including a vehicle with violations from multiple officers and an empty-history vehicle. Do not assume earlier local demo records or connectivity are still available.
+- **Historical officer-history verification:** the earlier history-specific browser run was blocked by PostgreSQL connectivity. Connectivity succeeded for the 4 December read-only schema check, but a new authenticated history check covering multiple officers and an empty-history vehicle was not performed during this handover review. Do not assume the earlier demo rows are still present.
 
 1. **Production OTP:** start routes deliberately return `OTP_UNAVAILABLE`. Integrate a real delivery and verification provider, rate limiting, monitoring, and secure production handling before production sign-in can work. The development token has no server-side attempt limit or one-time consumption.
 2. **Existing database upgrades:** `db/pgadmin-setup.sql` is for a new local development database. Existing environments need their own upgrade process using the historical migrations as appropriate to their current state.
@@ -298,3 +314,29 @@ Migration `020_direct_ownership_and_simulated_payments.sql` is applied to the lo
 Updating an owner document clears a prior `issue_found` or `not_available` review for that document. The upload is then current again unless it has expired. The officer document file endpoint remains authenticated and scoped to the searched vehicle; the frontend now previews the file before offering a download.
 
 `db/pgadmin-setup.sql` now creates the final schema directly and can run twice on a fresh local database. Optional scenario seeds 004–006 were updated for the new tables. Seeds 002–003 remain historical examples for an earlier schema and are not part of the current fresh setup. `tests/database-setup.test.mjs` was updated with the user's explicit authorization. Its disposable PostgreSQL run passed both cases, including fresh setup repeatability, optional seed loading, owner and manager overview, officer login/scope after manager removal, clearing a flagged upload on owner update, and direct paid/idempotency behavior. The standard backend suite passed 43 tests with one optional database case skipped; run `TARS_TEST_SETUP=1 npm test -- --run tests/database-setup.test.mjs` to exercise that case. Modified JS and SQL were formatted with Prettier.
+
+### Current and scheduled fine amounts - 4 December 2026
+
+The current fine amount and effective date are authoritative in `violation_types.fine_amount` and `fine_effective_from`. `scheduled_fine_changes` contains pending updates with amount, effective date, administrator and creation timestamp. Admin edits taking effect today update the current fields immediately; future edits insert a pending row. Duplicate pending dates are rejected; changed rates cannot be backdated. Metadata edits with unchanged current amount/date remain allowed.
+
+`apply_due_fine_changes()` promotes due entries in date order, writes `SCHEDULED_FINE_APPLIED` audit events, and deletes those entries in one transaction. It uses an advisory transaction lock shared with administrator updates and challan issuance to serialize pricing writes across API instances. Startup and a 30-second interval process due changes. Admin overview/list, officer violation list, and challan issuance also synchronize before reading prices, so downtime and timer delays cannot leave new challans using an outdated fine. Dates use Asia/Kolkata. The API must be running for the background timer; after downtime startup catches up.
+
+Challan totals and `fine_snapshot` remain frozen, including unpaid challans. New records no longer reference a disposable rate row. The admin violation list displays current fine/date and all future changes separately; Active/Inactive still describes the violation's availability, not the pending price.
+
+Existing databases: stop the API, back up the database, run `db/migrations/001_effective_dated_fine_rates.sql` if not previously applied, then `db/migrations/002_current_and_scheduled_fines.sql`, and restart the updated API. If 001 is already applied, run only 002. Do not rerun 001 after 002. Migration 002 copies future rates into pending changes, restores the latest effective rate into violation_types, archives the old versioned rows in audit_logs, and removes the old rate table and challan rate link. Existing challan snapshots, totals and payments are untouched. Migration 002 is transactional and repeatable. Fresh setup creates the final model directly. The agent did not apply these migrations to the application database during implementation. A later read-only handover check confirmed that the configured local database now has the final schema; see Latest verified state.
+
+Validation: standard backend suite passes 47 tests with two optional database tests skipped. The dedicated local PostgreSQL integration test verifies migration conversion/repeatability, snapshot preservation, admin overview SQL, current/future pricing, promotion, deletion, audit events, repeated promotion, duplicate pending dates, and backdating rejection. A future date is passed to the SQL promotion function only in the disposable test database; the host clock is unchanged. An authenticated browser review against an isolated API/disposable database verified the current/pending display at desktop and mobile widths. Frontend TypeScript passes. Project-wide frontend Prettier reports 22 unrelated existing files; the modified component is formatted.
+
+### Scheduled fine cancellation and optional appeal notes - 4 December 2026
+
+System administrators can cancel a pending fine change through `DELETE /api/admin/violation-types/:id/scheduled-changes/:changeId`. The operation takes the same transaction lock as promotion, applies already-due entries first, deletes only the specified violation's still-future change, and records `SCHEDULED_FINE_CANCELLED`. Already-applied, missing or previously cancelled changes return 404. Current amounts and historical challan snapshots are untouched. The edit dialog exposes each pending amount/date with an explicit cancellation confirmation, busy/error feedback, and an updated empty state.
+
+Manager appeal notes are optional for under_review and approved, including omitted or whitespace-only values. Rejected still requires at least five characters after trimming; all notes retain the 1000-character limit. Blank optional notes are saved as SQL NULL in appeal_status_history. Jurisdiction checks, status history and owner notifications remain intact. No database migration is needed for these two changes; the pending table from migration 002 and nullable history note already support them.
+
+Validation: 58 standard backend tests passed, with two optional database tests skipped. The dedicated PostgreSQL integration test separately passed, covering cancellation identity matching/idempotency/current-fine preservation/auditing and null-note approval history plus notification. Authenticated browser checks against a disposable database cancelled a pending fine, saved Under Review without a note, blocked a blank rejection, and saved a valid rejection. Desktop and 390px manager layouts were inspected; no horizontal page overflow was observed. TypeScript passed. No application-database writes were performed for these checks.
+
+### Handover verification and manual-edit review - 4 December 2026
+
+Reviewed tracked diffs in both repositories and the untracked migration/test files against this conversation. The cancellation endpoint still validates both UUIDs, uses the promotion lock, only cancels future entries for the specified violation, and audits removal. Rejection-only note validation still trims input and retains the 1000-character cap; optional blank notes persist as NULL. No implementation or test code was changed during this documentation review.
+
+Checks rerun for the current working tree: `npm test` passed 58 tests with two optional database tests skipped; frontend `npm run typecheck` and Prettier checks of the three modified workspace components passed. The PostgreSQL integration test and authenticated UI checks recorded in the preceding section passed earlier in this conversation and were not rerun for this handover-only update. The local schema check in Latest verified state was read-only. No production build was run.

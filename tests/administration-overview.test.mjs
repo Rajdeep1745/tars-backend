@@ -11,6 +11,7 @@ describe("administration overview", () => {
     const originalDb = require(dbPath);
     const query = vi
       .fn()
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [
           {
@@ -33,10 +34,10 @@ describe("administration overview", () => {
 
       const { overview } = require(repositoryPath);
       const result = await overview();
-      const sql = query.mock.calls[0][0];
+      const sql = query.mock.calls[1][0];
 
-      expect(sql).toMatch(/is_active AND fine_effective_from <= CURRENT_DATE/);
-      expect(sql).toMatch(/is_active AND fine_effective_from > CURRENT_DATE/);
+      expect(sql).toMatch(/is_active AND fine_effective_from <=/);
+      expect(sql).toMatch(/is_active AND fine_effective_from >/);
       expect(sql).toMatch(/WHERE NOT is_active/);
       expect(sql).toMatch(/count\(\*\)::int FROM area_manager_assignments/);
       expect(sql).toMatch(/active_from > CURRENT_DATE/);

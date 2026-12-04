@@ -1,10 +1,11 @@
 const { requireDatabase, transaction } = require("../../shared/db");
 
 async function overview() {
+  await requireDatabase().query("SELECT apply_due_fine_changes()");
   const { rows } = await requireDatabase().query(
     `SELECT
-       (SELECT count(*)::int FROM violation_types WHERE is_active AND fine_effective_from <= CURRENT_DATE) AS "activeViolationTypes",
-       (SELECT count(*)::int FROM violation_types WHERE is_active AND fine_effective_from > CURRENT_DATE) AS "scheduledFines",
+       (SELECT count(*)::int FROM violation_types WHERE is_active AND fine_effective_from <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date) AS "activeViolationTypes",
+       (SELECT count(*)::int FROM violation_types WHERE is_active AND fine_effective_from > (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date) AS "scheduledFines",
        (SELECT count(*)::int FROM area_manager_assignments) AS "assignedManagers",
        (SELECT count(*)::int FROM area_manager_assignments WHERE active_from > CURRENT_DATE) AS "scheduledManagers",
        (SELECT count(*)::int FROM violation_types WHERE NOT is_active) AS "deactivatedViolationTypes"`,
@@ -42,6 +43,7 @@ async function overview() {
 }
 
 async function listViolationTypes() {
+  await requireDatabase().query("SELECT apply_due_fine_changes()");
   const { rows } = await selectViolationTypes(requireDatabase());
   return rows;
 }
@@ -52,7 +54,10 @@ function selectViolationTypes(client, id) {
             v.is_active AS "isActive", v.updated_at AS "updatedAt",
             v.fine_amount::float8 AS amount,
             to_char(v.fine_effective_from, 'YYYY-MM-DD') AS "effectiveFrom",
-            CASE WHEN v.fine_effective_from > CURRENT_DATE THEN 'scheduled' ELSE 'active' END AS "fineStatus"
+            CASE WHEN v.fine_effective_from > (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date THEN 'scheduled' ELSE 'active' END AS "fineStatus",
+            COALESCE((SELECT json_agg(json_build_object('id',s.id,'amount',s.amount::float8,
+              'effectiveFrom',to_char(s.effective_from,'YYYY-MM-DD')) ORDER BY s.effective_from)
+              FROM scheduled_fine_changes s WHERE s.violation_type_id=v.id),'[]'::json) AS "scheduledChanges"
        FROM violation_types v
       WHERE ($1::uuid IS NULL OR v.id = $1)
       ORDER BY v.name`,
@@ -93,24 +98,48 @@ async function createViolation(input, actorId) {
 
 async function updateViolation(id, input, actorId) {
   return transaction(async (client) => {
+    await client.query("SELECT apply_due_fine_changes()");
+    const existing = await client.query(
+      "SELECT fine_amount::text AS amount,to_char(fine_effective_from,'YYYY-MM-DD') AS date FROM violation_types WHERE id=$1 FOR UPDATE",
+      [id],
+    );
+    if (!existing.rowCount) return null;
+    const previousRate = existing.rows[0];
+    if (
+      input.amount !== undefined &&
+      (Number(previousRate.amount) !== input.amount ||
+        previousRate.date !== input.effectiveFrom)
+    ) {
+      const date = await client.query(
+        "SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date::text AS today",
+      );
+      if (input.effectiveFrom < date.rows[0].today) {
+        const error = new Error(
+          "Fine changes must take effect today or later.",
+        );
+        error.code = "INVALID_FINE_DATE";
+        throw error;
+      }
+      if (input.effectiveFrom === date.rows[0].today) {
+        await client.query(
+          "UPDATE violation_types SET fine_amount=$2,fine_effective_from=$3 WHERE id=$1",
+          [id, input.amount, input.effectiveFrom],
+        );
+      } else {
+        await client.query(
+          "INSERT INTO scheduled_fine_changes(violation_type_id,amount,effective_from,created_by) VALUES($1,$2,$3,$4)",
+          [id, input.amount, input.effectiveFrom, actorId],
+        );
+      }
+    }
     const { rows } = await client.query(
       `UPDATE violation_types SET
          code = COALESCE(upper($2), code), name = COALESCE($3, name),
          description = COALESCE($4, description),
-         fine_amount = COALESCE($5, fine_amount),
-         fine_effective_from = COALESCE($6, fine_effective_from),
-         is_active = COALESCE($7, is_active), updated_at = now()
+         is_active = COALESCE($5, is_active), updated_at = now()
        WHERE id = $1
        RETURNING id, code, name, description, is_active AS "isActive", updated_at AS "updatedAt"`,
-      [
-        id,
-        input.code,
-        input.name,
-        input.description,
-        input.amount,
-        input.effectiveFrom,
-        input.isActive,
-      ],
+      [id, input.code, input.name, input.description, input.isActive],
     );
     if (!rows[0]) return null;
     await audit(
@@ -120,6 +149,7 @@ async function updateViolation(id, input, actorId) {
       "violation_type",
       id,
       {
+        previousRate,
         active: rows[0].isActive,
         amount: input.amount,
         effectiveFrom: input.effectiveFrom,
@@ -127,6 +157,29 @@ async function updateViolation(id, input, actorId) {
     );
     const updated = await selectViolationTypes(client, id);
     return updated.rows[0];
+  });
+}
+
+async function cancelScheduledFineChange(violationId, changeId, actorId) {
+  return transaction(async (client) => {
+    // Share the promotion lock so a due change cannot be cancelled after applying.
+    await client.query("SELECT apply_due_fine_changes()");
+    const { rows } = await client.query(
+      `DELETE FROM scheduled_fine_changes WHERE id=$1 AND violation_type_id=$2
+         AND effective_from > (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date
+       RETURNING id,amount::text,to_char(effective_from,'YYYY-MM-DD') AS "effectiveFrom"`,
+      [changeId, violationId],
+    );
+    if (!rows[0]) return null;
+    await audit(
+      client,
+      actorId,
+      "SCHEDULED_FINE_CANCELLED",
+      "violation_type",
+      violationId,
+      rows[0],
+    );
+    return rows[0];
   });
 }
 
@@ -356,6 +409,7 @@ module.exports = {
   listViolationTypes,
   createViolation,
   updateViolation,
+  cancelScheduledFineChange,
   listAreas,
   createArea,
   updateArea,

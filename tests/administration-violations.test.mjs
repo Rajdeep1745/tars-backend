@@ -36,10 +36,8 @@ describe("combined violation type and fine contract", () => {
       "utf8",
     );
 
-    expect(source).toMatch(
-      /fine_effective_from > CURRENT_DATE THEN 'scheduled'/,
-    );
-    expect(source).toMatch(/fine_amount::float8 AS amount/);
+    expect(source).toMatch(/v\.fine_effective_from > .* THEN 'scheduled'/);
+    expect(source).toMatch(/v\.fine_amount::float8 AS amount/);
     expect(source).toMatch(/to_char\(v\.fine_effective_from, 'YYYY-MM-DD'\)/);
     expect(source).not.toMatch(/fine_rules/);
   });
@@ -53,10 +51,12 @@ describe("combined violation type and fine contract", () => {
     expect(source).not.toMatch(/router\.(get|post|patch)\("\/fine-rules/);
   });
 
-  it("defines fine fields directly on violation types", async () => {
+  it("defines versioned rates alongside the initial violation fields", async () => {
     const setup = await readFile("db/pgadmin-setup.sql", "utf8");
     expect(setup).toMatch(/fine_amount NUMERIC\(12, 2\) NOT NULL/);
     expect(setup).toMatch(/fine_effective_from DATE NOT NULL/);
+    expect(setup).toMatch(/CREATE TABLE IF NOT EXISTS scheduled_fine_changes/);
+    expect(setup).toMatch(/apply_due_fine_changes/);
     expect(setup).not.toMatch(/CREATE TABLE IF NOT EXISTS\s+fine_rules/i);
   });
 });

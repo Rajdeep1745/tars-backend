@@ -142,10 +142,11 @@ async function verifyDocuments(officerId, vehicleId, verifications) {
 }
 
 async function listViolationTypes() {
+  await requireDatabase().query("SELECT apply_due_fine_changes()");
   const { rows } = await requireDatabase().query(
     `SELECT v.id,v.code,v.name,v.description,v.fine_amount::text AS amount
        FROM violation_types v
-      WHERE v.is_active AND v.fine_effective_from <= CURRENT_DATE
+      WHERE v.is_active AND v.fine_effective_from <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date
       ORDER BY v.name`,
   );
   return rows;
@@ -153,6 +154,7 @@ async function listViolationTypes() {
 
 async function createChallan(officerId, input) {
   return transaction(async (client) => {
+    await client.query("SELECT apply_due_fine_changes()");
     const scope = await findScope(officerId, client);
     if (!scope) return null;
     const vehicle = await client.query(
@@ -164,7 +166,7 @@ async function createChallan(officerId, input) {
       `SELECT v.id,v.name,v.fine_amount AS amount
          FROM violation_types v
         WHERE v.id = ANY($1::uuid[]) AND v.is_active
-          AND v.fine_effective_from <= CURRENT_DATE`,
+          AND v.fine_effective_from <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date`,
       [input.violationIds],
     );
     if (rules.rowCount !== input.violationIds.length)

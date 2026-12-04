@@ -16,7 +16,15 @@ function repository(query) {
   const module = { exports: {} };
   runInNewContext(source, {
     module,
-    require: () => ({ transaction: (work) => work({ query }) }),
+    require: () => ({
+      transaction: (work) =>
+        work({
+          query: (sql, values) =>
+            sql === "SELECT apply_due_fine_changes()"
+              ? Promise.resolve({ rows: [] })
+              : query(sql, values),
+        }),
+    }),
   });
   return module.exports;
 }
@@ -29,7 +37,7 @@ describe("challan jurisdiction snapshot", () => {
       .mockResolvedValueOnce({ rowCount: 1, rows: [{}] })
       .mockResolvedValueOnce({
         rowCount: 1,
-        rows: [{ id: "violation", amount: "500" }],
+        rows: [{ id: "violation", amount: "500", rateId: "rate-1" }],
       })
       .mockResolvedValueOnce({ rows: [{ id: "challan", number: "CHL-TEST" }] })
       .mockResolvedValue({ rowCount: 0, rows: [] });
@@ -50,6 +58,11 @@ describe("challan jurisdiction snapshot", () => {
     expect(
       query.mock.calls.some(([sql]) => sql.includes("challan_jurisdictions")),
     ).toBe(false);
+    const snapshot = query.mock.calls.find(([sql]) =>
+      sql.includes("INSERT INTO challan_violations"),
+    );
+    expect(snapshot[1]).toEqual(["challan", "violation", "500"]);
+    expect(query.mock.calls[2][0]).toContain("Asia/Kolkata");
   });
 
   it("denies issuance without an active jurisdiction", async () => {

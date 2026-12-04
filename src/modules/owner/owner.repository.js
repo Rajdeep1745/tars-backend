@@ -380,7 +380,7 @@ async function updateManagerAppeal(managerId, appealId, { status, note }) {
     );
     await client.query(
       "INSERT INTO appeal_status_history (appeal_id,status,note) VALUES ($1,$2,$3)",
-      [appealId, status, note],
+      [appealId, status, note?.trim() || null],
     );
     await client.query(
       "INSERT INTO notifications (owner_id,title,message,type,reference) VALUES ($1,'Appeal status updated',$2,'appeal',$3)",
