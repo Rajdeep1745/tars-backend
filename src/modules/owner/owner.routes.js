@@ -525,33 +525,4 @@ router.get("/notifications", async (request, response) => {
     );
   }
 });
-router.patch("/notifications/:id/read", async (request, response) => {
-  try {
-    const item = await repository.markNotificationRead(
-      ownerId(request),
-      request.params.id,
-    );
-    return item
-      ? success(response, item)
-      : failure(
-          response,
-          404,
-          "NOTIFICATION_NOT_FOUND",
-          "Notification record was not found.",
-        );
-  } catch {
-    return unavailable(response, "The notification could not be updated.");
-  }
-});
-router.post("/notifications/read-all", async (request, response) => {
-  try {
-    return success(
-      response,
-      await repository.markAllNotificationsRead(ownerId(request)),
-    );
-  } catch {
-    return unavailable(response, "Notifications could not be updated.");
-  }
-});
-
 module.exports = { ownerRouter: router };

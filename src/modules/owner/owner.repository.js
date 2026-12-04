@@ -338,30 +338,13 @@ async function getPayment(ownerId, paymentId) {
 async function listNotifications(ownerId) {
   const { rows } = await requireDatabase().query(
     `SELECT notification.id,notification.title,notification.message,notification.type,notification.reference,
-            CASE notification.type WHEN 'payment' THEN '/owner/payments' WHEN 'appeal' THEN '/owner/appeals' ELSE '/owner/notifications' END AS target,
+            CASE notification.type WHEN 'payment' THEN '/owner/payments' WHEN 'appeal' THEN '/owner/appeals' WHEN 'challan' THEN '/owner/challans' WHEN 'document' THEN '/owner/vehicles' ELSE '/owner/notifications' END AS target,
             notification.read_at IS NOT NULL AS read,notification.created_at AS "createdAt"
        FROM notifications notification
       WHERE notification.owner_id=$1 ORDER BY notification.created_at DESC`,
     [ownerId],
   );
   return rows;
-}
-
-async function markNotificationRead(ownerId, notificationId) {
-  const { rows } = await requireDatabase().query(
-    `UPDATE notifications SET read_at=COALESCE(read_at,now()) WHERE id=$1 AND owner_id=$2
-     RETURNING id,title,message,type,reference,true AS read,created_at AS "createdAt"`,
-    [notificationId, ownerId],
-  );
-  return rows[0] ?? null;
-}
-
-async function markAllNotificationsRead(ownerId) {
-  const result = await requireDatabase().query(
-    "UPDATE notifications SET read_at=COALESCE(read_at,now()) WHERE owner_id=$1 AND read_at IS NULL",
-    [ownerId],
-  );
-  return { markedRead: true, count: result.rowCount };
 }
 
 async function updateManagerAppeal(managerId, appealId, { status, note }) {
@@ -413,8 +396,6 @@ module.exports = {
   listAppeals,
   createAppeal,
   listNotifications,
-  markNotificationRead,
-  markAllNotificationsRead,
   listManagerAppeals,
   getManagerAppealEvidence,
   updateManagerAppeal,
