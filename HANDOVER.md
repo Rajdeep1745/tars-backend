@@ -6,6 +6,9 @@ This handover includes chronological history. The 4 December sections describe t
 
 ## Latest verified state - 4 December 2026
 
+- Role landing URLs now match the frontend's explicit overview routes. Staff OTP verification returns `/admin/overview`, `/manager/overview` or `/officer/overview`; owner OTP verification and owner signup return `/owner/overview`. Existing role/assignment checks and session behavior are unchanged. All four sign-in redirects were verified through authenticated local browser sessions. Signup's redirect was checked from source without creating an account.
+- Routing change validation: the standard backend suite passed 58 tests with two optional database cases skipped. No test code was added or modified, per the user's instruction. Frontend TypeScript and production build passed; the existing frontend officer VM harness requires an authorized update for the route prop and shared draft provider. Browser review used a built frontend on port 3001 and an API with a temporary process-level `WEB_ORIGIN=http://localhost:3001`; no environment file was changed.
+
 - Current fines and dates live in `violation_types`; future changes live in `scheduled_fine_changes` and are applied/deleted transactionally with an audit event. Existing challan snapshots stay fixed.
 - Pending fine cancellation is available to system administrators. Manager appeal notes are optional except for rejection, which requires five trimmed characters.
 - A read-only check of the configured local database confirmed `scheduled_fine_changes` and `apply_due_fine_changes(date)` exist, `violation_fine_rates` and `challan_violations.fine_rate_id` are absent, and `appeal_status_history.note` is nullable. This confirms the final schema is installed locally; it does not establish how or when migrations were applied, or the schema of another environment. No database data was changed for this handover review.
@@ -63,7 +66,7 @@ Files:
 - `src/modules/auth/staff.repository.js` — staff mobile lookup with manager/officer assignment and officer-enabled checks.
 - `src/modules/auth/auth.routes.js` — endpoint handlers.
 
-Staff use `POST /api/auth/staff/start` with mobile, then `POST /api/auth/staff/verify-otp`. Area managers require an active assigned jurisdiction. Officers require both an active area assignment and `users.officer_enabled=true`; protected requests recheck these conditions so deactivation or unassignment also invalidates existing access. Redirects are `system_admin -> /admin`, `area_manager -> /manager`, and `police_officer -> /officer`.
+Staff use `POST /api/auth/staff/start` with mobile, then `POST /api/auth/staff/verify-otp`. Area managers require an active assigned jurisdiction. Officers require both an active area assignment and `users.officer_enabled=true`; protected requests recheck these conditions so deactivation or unassignment also invalidates existing access. Redirects are `system_admin -> /admin/overview`, `area_manager -> /manager/overview`, and `police_officer -> /officer/overview`. Owner verification and signup return `/owner/overview`.
 
 Owner login is mobile + driving licence + OTP:
 

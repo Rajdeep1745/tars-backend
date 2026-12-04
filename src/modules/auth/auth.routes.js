@@ -216,7 +216,7 @@ router.post("/owner/signup/verify-otp", async (request, response) => {
     response.cookie("tars_session", token, cookieOptions);
     return success(response.status(201), {
       user,
-      redirectTo: "/owner/vehicles",
+      redirectTo: "/owner/overview",
     });
   } catch (error) {
     if (error.code === "23505")
@@ -288,12 +288,12 @@ async function verifyOtp(request, response, expectedKind) {
     },
     redirectTo:
       user.role === "vehicle_owner"
-        ? "/owner/vehicles"
+        ? "/owner/overview"
         : user.role === "system_admin"
-          ? "/admin"
+          ? "/admin/overview"
           : user.role === "area_manager"
-            ? "/manager"
-            : "/officer",
+            ? "/manager/overview"
+            : "/officer/overview",
   });
 }
 
