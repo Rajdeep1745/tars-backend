@@ -1,5 +1,41 @@
 # TARS Backend Handover
 
+## Latest handover - 5 December 2026
+
+### README refresh
+
+Both project READMEs were rewritten against the current source, package scripts, environment examples, SQL setup/migrations, and development seed. They now cover role capabilities, installation, configuration, demo sign-in, notification events/read actions, scheduling, payments/appeals, project structure, checks, troubleshooting, and current external-integration limitations. The backend guide distinguishes fresh setup from existing-database upgrades, retains the historical fine-migration context, documents migration 003 and disposable database test flags, corrects the fresh administrator name to Jinea Saha, and removes the unused payment-secret setup requirement. The frontend guide reflects bell-only notification navigation, Payment History last, the removed manager rules page, and current header/button alignment. The existing three-tab alignment details below remain current.
+
+This was documentation-only: only the two READMEs and two handovers were edited. Runtime, SQL, environment files, and test code were unchanged. README details were checked against local source; no application build, runtime test suite, browser session, database write, commit, or push was performed. Markdown formatting, local document links, and documentation whitespace were checked for this refresh. Earlier build/test results below describe prior implementation checks.
+
+Project instruction update: the root `AGENTS.md` handover rules were revised at the user's request, including the commit-message treatment of routine handover updates. This documentation-only change did not modify runtime code or test code, and no runtime checks were rerun.
+
+This section and the shared-notification section below supersede older routing/navigation summaries where they conflict. The notification implementation and requested UI corrections remain uncommitted in the two existing working trees. Preserve unrelated user changes, including the existing backend API guard removal and frontend lockfile/test-placeholder changes. No commit or push was made.
+
+### Final three-tab button alignment
+
+The latest UI adjustment is limited to the three tabs pictured by the user: My Vehicles (`/owner/vehicles`), Areas (`/admin/areas`), and Officer Assignments (`/manager/officers`). Add vehicle, Add area, and Assign/Create now align vertically with their notification bells. The bell positions are unchanged. The only implementation files changed for this final adjustment are frontend `src/app/owner/_components/workspace.tsx` (the vehicle-view-only add control), `src/app/admin/areas/page.tsx`, and `src/app/manager/officers/page.tsx`. No other tab, notification behavior, API, schema, or test code changed for this adjustment.
+
+TypeScript, Prettier checks for those three files, and Git whitespace checks passed. Browser review against the existing local frontend on port 3000 confirmed the Add area alignment visually and measured the rendered control positions on all three tabs: the vehicle and officer action centers match their bell centers; Add area's center differs by less than one pixel. Later screenshot capture was unavailable, so the vehicle/officer checks used the actual rendered DOM and bounding rectangles. No forms were submitted to create or modify project records. No production build or backend suite was rerun after this styling-only adjustment; the build and 11 functional-test results below belong to the preceding notification correction.
+
+### Commit scope
+
+At the user's request, this handover refresh is supporting documentation for the notification implementation and UI corrections. Include it with that work when committing; do not count or describe the refresh as a separate completed task or make a separate task/commit for it. No commit is requested by this handover update.
+
+This refresh inspected both Git working trees and the three current UI implementations. Only the two handover documents were edited for the refresh; documentation formatting/whitespace checks are the only checks run for it.
+
+## Shared notifications - 5 December 2026
+
+Follow-up correction: notification bells now sit inside page heading areas and do not add a separate row. Notifications are accessible from the bell, with no notification sidebar item for any role. The extra manager violation-types page and its API were removed at the user's request; fine/rule notifications stay in the inbox. Payment History remains the owner's last sidebar item. The follow-up passed all 11 notification integration tests and a clean production build. Browser review verified the owner, manager, officer and administrator heading/sidebar corrections, manager heading actions, and the owner inbox at desktop and mobile widths. No UI test code was added.
+
+Implemented a shared in-app notification inbox and bell for administrators, managers, officers and owners. The owner inbox was replaced while preserving its existing persisted notifications. Payment History is now the owner's final sidebar item. The shared list supports status/type filters, newest/oldest/unread ordering, 25-row pagination, an envelope action to mark read without navigating, and mark-all-read. Bells and inboxes refresh every 30 seconds. Fine/rule messages remain in the manager notification inbox; no separate manager violation-types page is provided.
+
+The additive `db/migrations/003_shared_notifications.sql` upgrade was applied to the local development database and is included in fresh setup. Other databases need that upgrade before running the updated API. PostgreSQL triggers capture assignment, fine schedule and appeal events transactionally. Durable jobs deliver scheduled manager/officer/violation activations; schedule edits and deletions replace/cancel pending jobs. The API worker delivers activations and expired documents at startup and every 30 seconds, with duplicate prevention. Document validity is inclusive through its date in Asia/Kolkata. Existing owner challan, simulated-payment, appeal-submission and appeal-status writes remain in place. SMS delivery remains unconfigured.
+
+The notification table's legacy `owner_id` column now identifies every role's recipient. Deleting an account cascades its notifications, preserving existing manager-deletion behavior. Shared endpoints live in `src/modules/notifications` in the backend and the shared UI is `src/components/notifications.tsx` in the frontend. Legacy owner `GET /api/notifications` retains its array response; new pages use `/api/notifications/inbox`.
+
+Verification: 11 new functional integration tests passed in disposable PostgreSQL databases. The full backend run had 68 passed, two optional database tests skipped and one pre-existing failure: `/api/v1/health` returns 401 because its guard was already removed in the working tree before this task; that user change was preserved. The frontend's existing six officer VM tests fail because they still read the previously removed `src/features/officer/officer-workspace.tsx`; no UI test code was added or changed. TypeScript and production builds passed. Changed-file formatting and Git whitespace checks passed; frontend-wide formatting still reports 10 unrelated existing files. Browser review covered all four role inboxes, owner challan navigation, unread empty state, and desktop/mobile layouts. Review servers used process-only overrides on ports 4002 and 3001; environment files were unchanged.
+
 Updated on 4 December 2026. Frontend routes and UI details are in `../tars-frontend/HANDOVER.md`. Keep credentials, tokens, and other secrets out of source control. Preserve user changes in both working trees.
 
 This handover includes chronological history. Read Latest verified state first for overview login destinations, frontend navigation snapshots and health integration. The dated sections retain the fine scheduling, appeal-note, ownership and payment history. Older untracked-migration warnings are superseded by the current Git verification.
