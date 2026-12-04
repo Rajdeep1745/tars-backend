@@ -2,26 +2,49 @@
 
 Updated on 4 December 2026. Frontend routes and UI details are in `../tars-frontend/HANDOVER.md`. Keep credentials, tokens, and other secrets out of source control. Preserve user changes in both working trees.
 
-This handover includes chronological history. The 4 December sections describe the current fine scheduling and appeal-note behavior; the 3 December section remains the current ownership and payment model. The latest verification and manual-edit review below supersede older connectivity and migration-status cautions.
+This handover includes chronological history. Read Latest verified state first for overview login destinations, frontend navigation snapshots and health integration. The dated sections retain the fine scheduling, appeal-note, ownership and payment history. Older untracked-migration warnings are superseded by the current Git verification.
 
 ## Latest verified state - 4 December 2026
 
-- Role landing URLs now match the frontend's explicit overview routes. Staff OTP verification returns `/admin/overview`, `/manager/overview` or `/officer/overview`; owner OTP verification and owner signup return `/owner/overview`. Existing role/assignment checks and session behavior are unchanged. All four sign-in redirects were verified through authenticated local browser sessions. Signup's redirect was checked from source without creating an account.
-- Routing change validation: the standard backend suite passed 58 tests with two optional database cases skipped. No test code was added or modified, per the user's instruction. Frontend TypeScript and production build passed; the existing frontend officer VM harness requires an authorized update for the route prop and shared draft provider. Browser review used a built frontend on port 3001 and an API with a temporary process-level `WEB_ORIGIN=http://localhost:3001`; no environment file was changed.
+This section supersedes earlier chronological notes about migration tracking, frontend route ownership, draft persistence and current checks.
 
-- Current fines and dates live in `violation_types`; future changes live in `scheduled_fine_changes` and are applied/deleted transactionally with an audit event. Existing challan snapshots stay fixed.
-- Pending fine cancellation is available to system administrators. Manager appeal notes are optional except for rejection, which requires five trimmed characters.
-- A read-only check of the configured local database confirmed `scheduled_fine_changes` and `apply_due_fine_changes(date)` exist, `violation_fine_rates` and `challan_violations.fine_rate_id` are absent, and `appeal_status_history.note` is nullable. This confirms the final schema is installed locally; it does not establish how or when migrations were applied, or the schema of another environment. No database data was changed for this handover review.
-- Migrations are numbered `001` and `002` in the restarted series and remain untracked in the backend working tree, together with the two new test files. Include them when committing the implementation. Do not rerun 001 on a database already using the final schema.
-- The current manual frontend edits shorten cancellation buttons and remove appeal helper text. Server-side note validation and cancellation behavior are unchanged. The dangling frontend accessibility reference identified during this review was removed in the subsequent follow-up; see the frontend handover.
+### Changes from the routing and UI session
+
+Frontend navigation follow-up: each role layout now shares completed server-response snapshots across its route pages. Pages render those values immediately and revalidate with the existing APIs in the background, avoiding repeated whole-workspace loading flashes. Owner workspace initialization also warms its existing payments/appeals/notifications reads; an unrelated optional read failure does not fail the overview. Cache scope ends with the role layout and resets across owner sign-in. This does not restore officer drafts: unsaved forms and lookup selections still reset when changing sections. There are no backend endpoint/schema changes. Authenticated browser review checked every role's sidebar transitions and officer form reset. No test code or backend runtime code changed for this follow-up; the backend suite was not rerun for it.
+
+Staff OTP verification returns /admin/overview, /manager/overview or /officer/overview; owner OTP verification and signup return /owner/overview. The role/assignment checks and signed sessions are unchanged. All four login destinations were verified in the browser earlier in this conversation; signup's destination was inspected without creating an account.
+
+All role sidebar sections now have concrete frontend App Router pages. Screen code lives in the respective page.tsx files, shared hooks/shells remain route-local, and the old four feature workspace modules are removed. The temporary officer draft provider was subsequently removed at the user's request; moving between officer pages clears unfinished local form state and vehicle selection. Admin's large Tailwind selector bundle and static input/button class variables were replaced by utilities on the relevant JSX elements. These changes do not alter backend business logic or schemas. The frontend handover contains the current route/component map.
+
+### Health API integration
+
+The homepage's operational pill now uses the existing public GET /api/health endpoint from src/app.js. The response is data: { service: tars-api, status: ok, timestamp: ISO timestamp }. This endpoint reports API liveness; it does not execute a database query on each health request. Backend startup still checks PostgreSQL before listening.
+
+The frontend checks at the start of each browser document/app session and every 15 minutes, retains polling across client-side navigation, and checks overdue health when a suspended tab becomes visible. It uses the configured NEXT_PUBLIC_API_URL, no-store requests and a 10-second timeout. Green means a valid healthy response; amber means checking; red means unavailable, including network/CORS failures, non-success responses and invalid payloads. No backend endpoint, authentication rule or database migration was added. WEB_ORIGIN must match the actual frontend origin.
+
+Current pill copy, verified from the latest frontend source, is **System Operational**, **Checking System…**, and **Server Unavailable**. The user's copy edits do not change the health contract or polling logic. Earlier online/offline browser checks used the original wording; these latest labels were not separately browser-reviewed.
+
+### Preserved fine and appeal behavior
+
+Current fine amounts/dates remain in violation_types; pending changes remain in scheduled_fine_changes. Promotion and cancellation preserve existing challan snapshots and use the established serialization/auditing rules. Pending cancellation remains system-admin-only. Manager notes remain optional except for rejection, which requires five trimmed characters. User-edited short cancellation labels and removed helper text are preserved in the frontend.
+
+The earlier read-only local schema check confirmed the final fine schema and nullable appeal notes; this task did not rerun that check or apply migrations. Both db/migrations/001_effective_dated_fine_rates.sql and 002_current_and_scheduled_fines.sql are now tracked in Git, superseding old untracked-migration warnings. Other environments must still be checked against their own schema before upgrades; do not rerun 001 on the final schema.
 
 ## Current validation and follow-up
 
-The latest backend suite run passed 58 tests with two optional database tests skipped. The dedicated PostgreSQL integration test previously passed against a disposable database, including pending-change cancellation and null-note approval history with owner notification. These results belong to the completed implementation checks and were not rerun for this documentation refresh.
+### Handover refresh
 
-The subsequent accessibility fix only changed the manager frontend: the dangling note description reference and unused prop are removed. The authenticated local manager Appeals page was inspected after that fix, without submitting any appeal decisions. TypeScript, changed-file Prettier and Git whitespace checks passed. The frontend-wide format check retains 22 unrelated warnings. No new migration or backend logic change was required. No unresolved accessibility finding remains from the manual helper-text edit.
+This refresh only updates the two handovers. It compared the current health route, OTP redirect destinations, frontend role/layout and provider implementations, and both Git working trees. No runtime/test code, environment file or database data changed. No build, TypeScript check, test suite, browser session or schema check was rerun for this documentation-only request. Documentation formatting and whitespace checks were run; the implementation results below describe earlier runs.
 
-Deployment follow-up: migrations 001/002 and the two new test files remain untracked and must be included when committing. The local database has the final schema, but other environments must be checked separately. Preserve all existing working-tree changes; no commit or push has been made by the agent during this work.
+The backend working tree has a modified handover and no runtime-source changes for the health/navigation follow-ups. Both fine migrations are tracked. Frontend health/navigation changes include untracked provider and role-layout files that must accompany the modified source when committing; see the frontend handover for the list. Existing frontend placeholder-file deletions were preserved. No commit or push was made during this refresh.
+
+### Earlier implementation checks
+
+The standard backend suite was rerun during the health-pill implementation: 58 passed, two optional database tests skipped, including existing health-route coverage. No test code was added or modified. Earlier disposable PostgreSQL integration results remain historical and were not rerun. The later frontend navigation fix did not rerun the backend suite.
+
+Frontend TypeScript, production build and changed-file formatting passed for the health integration. The final frontend-wide Prettier check reports 11 unrelated existing files. Live browser checks against a review API on port 4002 and frontend on 3001 verified green/online and red/offline health status and visually inspected mobile layout. Review API configuration used process-only PORT/WEB_ORIGIN overrides, and the frontend used a process-only NEXT_PUBLIC_API_URL override; environment files were unchanged. The existing API on port 4000 was left running. No operational form or database mutation was submitted for the review. A full 15-minute polling cycle and the request-timeout path were not timed in the browser; scheduling and cleanup were inspected from source.
+
+The frontend officer VM harness still needs an authorized update for the moved route implementation. See the frontend handover for production build and final formatting results. Earlier browser reviews verified routing, form reset and inline Tailwind styling; these are distinct from the latest health-pill review.
 
 ## Runtime
 
